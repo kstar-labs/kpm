@@ -992,6 +992,68 @@ static int plan_run_graph(PlanRun *run)
     return 0;
 }
 
+static char *plan_object_dir(const char *target)
+{
+    KpStr path;
+
+    kp_str_init(&path);
+    kp_str_puts(&path, "build/obj/");
+    kp_str_puts(&path, target);
+    return kp_str_take(&path);
+}
+
+static size_t plan_remove_artifact(const KpWorkspace *workspace,
+                                   const char *relative)
+{
+    char *full = plan_join_root(workspace, relative);
+    size_t removed = 0U;
+
+    if (kp_path_exists(full)) {
+        if (kp_rm_rf(full) != 0)
+            kp_die("cannot remove build artifact '%s': %s", full,
+                   strerror(errno));
+        removed = 1U;
+    }
+    free(full);
+    return removed;
+}
+
+static size_t plan_clean_output(const KpWorkspace *workspace,
+                                const char *output)
+{
+    size_t removed = 0U;
+    char *signature = plan_signature_path(output);
+
+    removed += plan_remove_artifact(workspace, output);
+    removed += plan_remove_artifact(workspace, signature);
+    free(signature);
+    return removed;
+}
+
+size_t kp_plan_clean_target(const KpWorkspace *workspace,
+                            const KpTarget *target)
+{
+    size_t removed = 0U;
+    char *object_dir = plan_object_dir(target->name);
+
+    removed += plan_remove_artifact(workspace, object_dir);
+    free(object_dir);
+    for (size_t i = 0U; i < target->archive_count; i++)
+        removed += plan_clean_output(workspace, target->archives[i].output);
+    for (size_t i = 0U; i < target->link_target_count; i++) {
+        const KpLinkTarget *link = &target->link_targets[i];
+
+        if (strcmp(link->format, "binary") == 0) {
+            char *elf = plan_elf_path(link->output);
+
+            removed += plan_clean_output(workspace, elf);
+            free(elf);
+        }
+        removed += plan_clean_output(workspace, link->output);
+    }
+    return removed;
+}
+
 bool kp_target_has_plan_graph(const KpTarget *target)
 {
     return target->compile_group_count != 0U &&

@@ -12,4 +12,8 @@ int kp_cmd_plan(const KpWorkspace *workspace, const char *target_name);
 int kp_plan_build_target(const KpWorkspace *workspace, const KpLock *lock,
                          const KpTarget *target);
 
+/* Remove the target-scoped objects, archives, links and executors' outputs. */
+size_t kp_plan_clean_target(const KpWorkspace *workspace,
+                            const KpTarget *target);
+
 #endif /* KPM_PLAN_H */

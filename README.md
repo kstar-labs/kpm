@@ -11,9 +11,49 @@
 - `kpm run` 执行 target 的 run argv；
 - `kpm test-matrix` 执行 target 的 run argv，不再强制需要 `run.sh`；
 - `kpm list` / `kpm explain` 从 workspace 配置的只读 registry 查询包目录；
-- `kpm init` / `kpm add` 创建工作区，并按 registry 元数据添加包源和依赖。
+- `kpm init` / `kpm add` 创建工作区，并按 registry 元数据添加包源和依赖；
+- `kpm setup` 是面向初学者的首次配置向导：缓存目录、musl 工具链、QEMU 和 shell PATH；
+- `kpm clean` 删除 build graph 生成的对象、link 输出和签名文件。
 
 当前版本 **0.1.0**，对应第一阶段 MVP。它已经可以用一个 workspace 管理多个 Git 仓库中的包，并重复生成、校验和分发它们的产物。
+
+## 初次配置
+
+```sh
+kpm setup
+```
+
+`setup` 会交互式询问：
+
+- cache 目录（默认 `~/.cache/kpm`，可用 `KPM_CACHE_DIR` 覆盖）；
+- 需要安装哪些 musl 工具链：`x86_64`、`aarch64`、`riscv64`，默认全部；
+- 是否使用本地已有的 `<triplet>-linux-musl-cross.tgz`，否则从 `https://musl.cc/` 下载；
+- 缺失的 QEMU 是否通过 `apt-get` 安装；
+- 是否把 kpm 和工具链目录加入 shell 的 PATH，以及写入哪个 shell startup file。
+
+它写出：
+
+- `~/.config/kpm/config.toml`（或 `$XDG_CONFIG_HOME/kpm/config.toml`）；
+- `~/.config/kpm/env.sh`，导出 `KPM_CACHE_DIR`、`KPM_TOOLCHAIN_DIR` 并把 kpm 和工具链的 `bin` 加入 PATH；
+- 在 shell startup file 中追加 `. '.../env.sh'`。
+
+工具链安装到 `<cache>/toolchains/<triplet>-linux-musl-cross`，下载缓存位于
+`<cache>/downloads`。环境文件写入后，当前 shell 还需要执行：
+
+```sh
+. ~/.config/kpm/env.sh
+```
+
+或者新开一个 shell。首次在交互终端里直接运行 `kpm` 且还没有 setup 配置时，也会自动进入该向导。
+非交互环境可以使用：
+
+```sh
+kpm setup --cache DIR --toolchains x86_64,aarch64 \
+  --toolchain-source /path/to/tarballs --qemu skip --write-env
+```
+
+QEMU 通过 Debian/Ubuntu 的 `apt-get` 安装（没有额外的独立二进制下载后端）；工具链下载需要 `curl` 和解包工具。
+当前 cache 保存下载的 tarballs 和工具链；workspace 的 `.kpm/vendor` 与 `.kpm/sources` 仍按 workspace 本地管理。
 
 ## 创建工作区
 
@@ -44,6 +84,7 @@ kpm sync                 # 首次生成 kpm.lock 和 .kpm/vendor，之后校验
 kpm doctor               # 检查 lock、target 配置和 vendor
 kpm plan                 # 若 target 使用新 build graph，打印计划，不执行
 kpm build                # 用内置执行器构建默认 target
+kpm clean                # 删除所有 target 的 build 输出
 kpm test-matrix          # 遍历所有 target，依次 build + run
 ```
 
@@ -138,8 +179,6 @@ workspace/
 ├── targets/
 │   ├── x86_64-qemu-q35.toml
 │   └── aarch64-qemu-virt.toml
-├── Makefile
-├── run.sh
 └── ...
 ```
 
@@ -492,6 +531,22 @@ lock package 集合和 lock package build requirements 的确定性函数。工�
 
 ## 命令
 
+### `kpm setup [options]`
+
+交互式或非交互式完成首次环境配置。交互模式下依次提示 cache、musl 工具链、本地工具链 tarball 目录、QEMU 安装和环境文件写入；`--yes` 接受默认值。
+
+选项：
+
+- `--cache DIR`：缓存目录，默认 `~/.cache/kpm`；
+- `--toolchains LIST`：`all`、`none` 或逗号分隔的 `x86_64,aarch64,riscv64`；
+- `--toolchain-source DIR`：使用本地的 `<triplet>-linux-musl-cross.tgz`（也可用 `KPM_TOOLCHAIN_SOURCE` 环境变量）；
+- `--qemu apt|skip`：缺失 QEMU 时通过 `apt-get` 安装或跳过；
+- `--write-env` / `--no-write-env`：写入或跳过 `env.sh` 和 shell startup file；
+- `--shell-rc FILE`：显式指定要追加 source 行的 shell 文件；
+- `--yes`：不交互，接受默认值。
+
+没有 `~/.config/kpm/config.toml` 时，在交互终端直接运行 `kpm` 也会自动进入 setup。配置文件可通过 `KPM_CONFIG_DIR` 覆盖，cache 可通过 `KPM_CACHE_DIR` 覆盖。
+
 ### `kpm init [DIR]`
 
 创建一个 kb hello workspace（默认当前目录；给定 DIR 时创建该目录）。它生成：
@@ -562,6 +617,10 @@ link prelude（若存在 `.ld` artifact）。
 构建入口只有 build graph；target 没有 `[[compile_group]]` / `[[link_target]]` 时会明确报错。
 
 新执行器按依赖顺序执行 compile/archive/link/objcopy。每个输出旁边写入 `.kpm-cmd` 签名；只有输出不存在、命令/直接输入变化、或 `-MMD`/`-MD` 依赖文件中的头文件更新时才重建。它创建对象目录、删除旧输出后重建，串行执行，不经过 shell，不调用外部 `ninja`。`kpm build` 仍然**不会自动执行 `sync`/`sync --update`**。
+
+### `kpm clean [--target NAME]`
+
+删除 build graph 生成的对象目录、archive、link 输出（含 binary target 的中间 `.elf`）以及对应的 `.kpm-cmd` 签名文件。默认清理 workspace 中所有 target；`--target NAME` 只清理一个 target。它不删除源码、`kpm.lock`、`.kpm/vendor` 或 package 产物。重复执行是安全的，输出会报告清理的 artifact 数量。
 
 ### `kpm run [--target NAME]`
 
@@ -651,6 +710,8 @@ workspace kt-demo
 - `init` 创建 kb hello 模板（含新 build graph、源码和 linker script，不含 Makefile/run.sh）；
   `add` 解析 registry 依赖或显式 source；
 - target `[build]` / `[compile]` / `[commands].build` 均被拒绝；target 必须提供 build graph；
+- `setup` 安装本地/下载的 musl 工具链，写 config、env.sh 和 shell profile，重复运行不重复追加 source 行，`--qemu apt` 调用 apt-get；
+- `clean` 删除指定或全部 target 的输出和对象目录，并保持幂等；
 - `plan` 为每个 compile group 输出独立 flags，应用 package `build.cflags`，并为一个 target
   输出多个 link target、archive、link item 和依赖顺序；它不创建 build 输出；
 - target 的 compile/link graph 改变后，`plan` 需要先 `kpm sync --update`；
@@ -678,6 +739,7 @@ workspace kt-demo
 12. 新 build graph 尚无 package link requirements 或 package-owned compile source。
 13. 新 build graph 没有 per-file 覆盖；不同 flags 的源文件需要拆成不同 compile group。
 14. 当前选择 KPM 原生增量执行器，不引入外部 `ninja`；Ninja 源码 vendoring 保留为后续可选后端，工具链路径不进入 lock。
+15. `kpm setup` 的 QEMU 安装当前只支持 `apt-get`（Debian/Ubuntu），不支持独立 QEMU 二进制下载；musl 工具链下载需要 `curl`，cache 当前用于 tarball 和工具链，不改变 workspace-local 的 `.kpm/vendor` / `.kpm/sources`。
 
 ## 与现有 k* 仓库的关系
 

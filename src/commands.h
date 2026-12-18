@@ -10,6 +10,7 @@ char *kp_write_linker_prelude(const KpWorkspace *workspace,
                               const KpLock *lock);
 
 int kp_cmd_build(const KpWorkspace *workspace, const char *target_name);
+int kp_cmd_clean(const KpWorkspace *workspace, const char *target_name);
 int kp_cmd_run(const KpWorkspace *workspace, const char *target_name);
 int kp_cmd_test_matrix(const KpWorkspace *workspace);
 int kp_cmd_tree(const KpWorkspace *workspace);

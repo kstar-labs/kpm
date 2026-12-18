@@ -379,6 +379,118 @@ test -f "$TMP/flow-ws/kpm.lock" || fail "flow sync did not write lock"
 test -f "$TMP/flow-ws/.kpm/vendor/libb/include/b.h" || fail "flow vendor missing"
 (cd "$TMP/flow-ws" && "$KPM" doctor) >/dev/null
 
+say "setup installs local musl toolchains and shell environment"
+rm -rf "$TMP/setup-home" "$TMP/setup-cache" "$TMP/setup-source" "$TMP/setup-work"
+mkdir -p "$TMP/setup-home" "$TMP/setup-cache" "$TMP/setup-source" \
+    "$TMP/setup-work/x86_64-linux-musl-cross/bin" \
+    "$TMP/setup-work/aarch64-linux-musl-cross/bin"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/setup-work/x86_64-linux-musl-cross/bin/x86_64-linux-musl-gcc"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/setup-work/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc"
+chmod +x "$TMP/setup-work/x86_64-linux-musl-cross/bin/x86_64-linux-musl-gcc"
+chmod +x "$TMP/setup-work/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc"
+tar -C "$TMP/setup-work" -czf "$TMP/setup-source/x86_64-linux-musl-cross.tgz" \
+    x86_64-linux-musl-cross
+tar -C "$TMP/setup-work" -czf "$TMP/setup-source/aarch64-linux-musl-cross.tgz" \
+    aarch64-linux-musl-cross
+env -u KPM_CONFIG_DIR -u KPM_CACHE_DIR -u KPM_TOOLCHAIN_SOURCE \
+    -u XDG_CONFIG_HOME -u XDG_CACHE_HOME \
+    HOME="$TMP/setup-home" SHELL=/bin/bash "$KPM" setup \
+    --cache "$TMP/setup-cache" --toolchains x86_64,aarch64 \
+    --toolchain-source "$TMP/setup-source" --qemu skip \
+    --write-env --shell-rc "$TMP/setup-home/.bashrc" \
+    > "$TMP/setup.out"
+test -x "$TMP/setup-cache/toolchains/x86_64-linux-musl-cross/bin/x86_64-linux-musl-gcc" || \
+    fail "setup did not install x86_64 toolchain"
+test -x "$TMP/setup-cache/toolchains/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc" || \
+    fail "setup did not install aarch64 toolchain"
+grep -Fq "cache_dir = \"$TMP/setup-cache\"" "$TMP/setup-home/.config/kpm/config.toml" || \
+    fail "setup config misses cache"
+grep -Fq 'toolchains = ["x86_64", "aarch64"]' "$TMP/setup-home/.config/kpm/config.toml" || \
+    fail "setup config misses toolchains"
+grep -Fq "KPM_CACHE_DIR='$TMP/setup-cache'" "$TMP/setup-home/.config/kpm/env.sh" || \
+    fail "setup env misses cache"
+grep -Fq "toolchains/x86_64-linux-musl-cross/bin" "$TMP/setup-home/.config/kpm/env.sh" || \
+    fail "setup env misses toolchain PATH"
+grep -Fq "$TMP/setup-home/.config/kpm/env.sh" "$TMP/setup-home/.bashrc" || \
+    fail "setup did not update shell profile"
+env -u KPM_CONFIG_DIR -u KPM_CACHE_DIR -u KPM_TOOLCHAIN_SOURCE \
+    -u XDG_CONFIG_HOME -u XDG_CACHE_HOME \
+    HOME="$TMP/setup-home" SHELL=/bin/bash "$KPM" setup \
+    --cache "$TMP/setup-cache" --toolchains x86_64,aarch64 \
+    --toolchain-source "$TMP/setup-source" --qemu skip \
+    --write-env --shell-rc "$TMP/setup-home/.bashrc" \
+    > "$TMP/setup2.out"
+[ "$(grep -c '^# kpm setup$' "$TMP/setup-home/.bashrc")" -eq 1 ] || \
+    fail "setup duplicated the shell profile source line"
+grep -q 'already installed' "$TMP/setup2.out" || \
+    fail "setup did not reuse installed toolchains"
+
+say "setup downloads toolchains from musl.cc"
+rm -rf "$TMP/setup-download-cache" "$TMP/setup-home2" "$TMP/setup-bin"
+mkdir -p "$TMP/setup-home2" "$TMP/setup-download-cache" "$TMP/setup-bin"
+cat > "$TMP/setup-bin/curl" <<'EOF'
+#!/bin/sh
+set -eu
+out=
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-o" ]; then
+        out=$2
+        shift 2
+    else
+        shift
+    fi
+done
+[ -n "$out" ]
+cp "$FAKE_TOOLCHAIN_TAR" "$out"
+EOF
+chmod +x "$TMP/setup-bin/curl"
+env -u KPM_CONFIG_DIR -u KPM_CACHE_DIR -u KPM_TOOLCHAIN_SOURCE \
+    -u XDG_CONFIG_HOME -u XDG_CACHE_HOME \
+    HOME="$TMP/setup-home2" SHELL=/bin/bash \
+    PATH="$TMP/setup-bin:$PATH" \
+    FAKE_TOOLCHAIN_TAR="$TMP/setup-source/x86_64-linux-musl-cross.tgz" \
+    "$KPM" setup --cache "$TMP/setup-download-cache" --toolchains x86_64 \
+    --qemu skip --no-write-env > "$TMP/setup-download.out"
+grep -q 'downloading https://musl.cc/x86_64-linux-musl-cross.tgz' "$TMP/setup-download.out" || \
+    fail "setup did not use the musl.cc URL"
+test -x "$TMP/setup-download-cache/toolchains/x86_64-linux-musl-cross/bin/x86_64-linux-musl-gcc" || \
+    fail "setup download did not install toolchain"
+
+say "setup installs missing QEMU packages via apt-get"
+rm -rf "$TMP/setup-qemu-bin" "$TMP/setup-qemu-cache" "$TMP/setup-qemu-home"
+mkdir -p "$TMP/setup-qemu-bin" "$TMP/setup-qemu-cache" "$TMP/setup-qemu-home"
+ln -s "$(command -v tar)" "$TMP/setup-qemu-bin/tar"
+ln -s "$(command -v gzip)" "$TMP/setup-qemu-bin/gzip"
+cat > "$TMP/setup-qemu-bin/sudo" <<'EOF'
+#!/bin/sh
+set -eu
+exec "$@"
+EOF
+cat > "$TMP/setup-qemu-bin/apt-get" <<'EOF'
+#!/bin/sh
+set -eu
+case " $* " in
+    *" install "*)
+        dir=${0%/*}
+        : > "$dir/qemu-system-x86_64"
+        /bin/chmod +x "$dir/qemu-system-x86_64"
+        ;;
+esac
+exit 0
+EOF
+chmod +x "$TMP/setup-qemu-bin/sudo" "$TMP/setup-qemu-bin/apt-get"
+env -u KPM_CONFIG_DIR -u KPM_CACHE_DIR -u KPM_TOOLCHAIN_SOURCE \
+    -u XDG_CONFIG_HOME -u XDG_CACHE_HOME \
+    HOME="$TMP/setup-qemu-home" SHELL=/bin/bash \
+    PATH="$TMP/setup-qemu-bin" \
+    "$KPM" setup --cache "$TMP/setup-qemu-cache" --toolchains x86_64 \
+    --toolchain-source "$TMP/setup-source" --qemu apt --no-write-env \
+    > "$TMP/setup-qemu.out"
+grep -q 'installing QEMU via apt-get' "$TMP/setup-qemu.out" || \
+    fail "setup did not invoke apt-get for QEMU"
+test -x "$TMP/setup-qemu-bin/qemu-system-x86_64" || \
+    fail "fake apt-get did not install QEMU"
+
 say "the target [build] prototype is rejected"
 rm -rf "$TMP/builtin-ws"
 mkdir -p "$TMP/builtin-ws/targets"
@@ -723,6 +835,15 @@ touch "$TMP/exec-ws/src/main.c"
 (cd "$TMP/exec-ws" && "$KPM" build) > "$TMP/exec-build3.out"
 grep -q 'compile src/main.c' "$TMP/exec-build3.out" || \
     fail "executor did not rebuild after source change"
+(cd "$TMP/exec-ws" && "$KPM" clean --target exec) > "$TMP/exec-clean.out"
+test ! -e "$TMP/exec-ws/build/app" || fail "clean left link output"
+test ! -e "$TMP/exec-ws/build/app.kpm-cmd" || fail "clean left link signature"
+test ! -e "$TMP/exec-ws/build/obj/exec" || fail "clean left object directory"
+test -f "$TMP/exec-ws/src/main.c" || fail "clean removed a source file"
+grep -q 'artifact(s) removed' "$TMP/exec-clean.out" || fail "clean summary missing"
+(cd "$TMP/exec-ws" && "$KPM" clean) > "$TMP/exec-clean2.out"
+grep -q 'clean: 0 artifact(s) removed' "$TMP/exec-clean2.out" || \
+    fail "clean was not idempotent"
 
 say "a package has exactly one build table"
 rm -rf "$TMP/pkgs/badbuild" "$TMP/badbuild-ws"
@@ -859,6 +980,8 @@ EOF
     grep -Fxq 'explain' "$TMP/comp-commands.out" || fail "completion misses explain"
     grep -Fxq 'init' "$TMP/comp-commands.out" || fail "completion misses init"
     grep -Fxq 'add' "$TMP/comp-commands.out" || fail "completion misses add"
+    grep -Fxq 'setup' "$TMP/comp-commands.out" || fail "completion misses setup"
+    grep -Fxq 'clean' "$TMP/comp-commands.out" || fail "completion misses clean"
     grep -Fxq 'plan' "$TMP/comp-commands.out" || fail "completion misses plan"
     comp_out 2 kpm sync -- > "$TMP/comp-sync.out"
     grep -Fxq -- '--update' "$TMP/comp-sync.out" || fail "completion misses --update"

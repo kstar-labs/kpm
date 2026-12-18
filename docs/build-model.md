@@ -237,7 +237,10 @@ KPM now has a native, sequential, incremental executor:
 - link steps treat the linker script, the generated link prelude, and package
   `.ld` artifacts as inputs;
 - compile-group `needs`, archive inputs and link inputs determine execution
-  order; target-scoped object paths isolate platform targets.
+  order; target-scoped object paths isolate platform targets;
+- `kpm clean [--target NAME]` removes target-scoped object directories, archive
+  and link outputs (including binary intermediates) and their `.kpm-cmd`
+  signatures; it does not touch sources, the lockfile or vendored packages.
 
 The executor is not parallel yet. It does not vendor Ninja and does not invoke
 an external `ninja` command. Vendoring Ninja is technically possible (Apache-2.0,

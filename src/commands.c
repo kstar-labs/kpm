@@ -304,6 +304,31 @@ static int run_target_command(const KpWorkspace *workspace, const KpLock *lock,
     return rc;
 }
 
+int kp_cmd_clean(const KpWorkspace *workspace, const char *target_name)
+{
+    size_t removed = 0U;
+
+    if (target_name != NULL) {
+        const KpTarget *target = kp_select_target(workspace, target_name);
+
+        if (!kp_target_has_plan_graph(target))
+            kp_die("target '%s' has no build graph", target->name);
+        printf("kpm: clean %s\n", target->name);
+        removed = kp_plan_clean_target(workspace, target);
+    } else {
+        for (size_t i = 0U; i < workspace->target_count; i++) {
+            const KpTarget *target = &workspace->targets[i];
+
+            if (!kp_target_has_plan_graph(target))
+                kp_die("target '%s' has no build graph", target->name);
+            printf("kpm: clean %s\n", target->name);
+            removed += kp_plan_clean_target(workspace, target);
+        }
+    }
+    printf("kpm: clean: %zu artifact(s) removed\n", removed);
+    return 0;
+}
+
 int kp_cmd_build(const KpWorkspace *workspace, const char *target_name)
 {
     KpLock lock;

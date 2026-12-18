@@ -4,6 +4,7 @@
 #include "model.h"
 #include "plan.h"
 #include "registry.h"
+#include "setup.h"
 #include "sync.h"
 #include "util.h"
 
@@ -35,6 +36,10 @@ static void print_usage(FILE *out)
             "      Print compile and link commands without executing them.\n"
             "  build [--target NAME]\n"
             "      Build the selected target (default: workspace default).\n"
+            "  clean [--target NAME]\n"
+            "      Remove build graph outputs for one target, or all targets.\n"
+            "  setup [options]\n"
+            "      Interactive first-time setup: cache, musl toolchains, QEMU and PATH.\n"
             "  run [--target NAME]\n"
             "      Run the selected target.\n"
             "  test-matrix\n"
@@ -116,8 +121,18 @@ int main(int argc, char **argv)
             break;
         }
     }
-    if (index >= argc)
+    if (index >= argc) {
+        if (isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) &&
+            !kp_setup_is_configured()) {
+            int rc = kp_cmd_setup(0, NULL);
+
+            if (rc != 0)
+                return rc;
+            print_usage(stdout);
+            return 0;
+        }
         return usage_error("missing command");
+    }
     command = argv[index++];
     if (strcmp(command, "help") == 0) {
         print_usage(stdout);
@@ -138,6 +153,8 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (strcmp(command, "setup") == 0)
+        return kp_cmd_setup(argc - index, argv + index);
     if (strcmp(command, "init") == 0) {
         const char *destination = NULL;
 
@@ -197,17 +214,19 @@ int main(int argc, char **argv)
         return 0;
     }
     if (strcmp(command, "plan") == 0 || strcmp(command, "build") == 0 ||
-        strcmp(command, "run") == 0) {
+        strcmp(command, "run") == 0 || strcmp(command, "clean") == 0) {
         const char *target = NULL;
         int rc;
 
         if (parse_build_or_run(argc, argv, index, &target) != 0)
-            return usage_error("invalid plan/build/run options");
+            return usage_error("invalid plan/build/clean/run options");
         kp_workspace_load(".", &workspace);
         if (strcmp(command, "plan") == 0)
             rc = kp_cmd_plan(&workspace, target);
         else if (strcmp(command, "build") == 0)
             rc = kp_cmd_build(&workspace, target);
+        else if (strcmp(command, "clean") == 0)
+            rc = kp_cmd_clean(&workspace, target);
         else
             rc = kp_cmd_run(&workspace, target);
         kp_workspace_free(&workspace);
