@@ -44,11 +44,25 @@ typedef struct {
 
 typedef struct {
     char *name;
+    KpStrVec cflags;
+    KpStrVec include;
+} KpCompileProfile;
+
+typedef struct {
+    char *name;
     KpStrVec sources;
     KpStrVec deps;
+    KpStrVec needs;
+    char *profile;
     KpStrVec cflags;
     KpStrVec include;
 } KpCompileGroup;
+
+typedef struct {
+    char *name;
+    KpStrVec inputs;
+    char *output;
+} KpArchive;
 
 typedef struct {
     char *name;
@@ -77,9 +91,14 @@ typedef struct {
     KpStrVec build_include;
     bool has_build;
     char *toolchain_cc;
+    char *toolchain_ar;
     char *toolchain_objcopy;
+    KpCompileProfile *compile_profiles;
+    size_t compile_profile_count;
     KpCompileGroup *compile_groups;
     size_t compile_group_count;
+    KpArchive *archives;
+    size_t archive_count;
     KpLinkTarget *link_targets;
     size_t link_target_count;
     char *config_hash;

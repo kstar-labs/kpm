@@ -67,12 +67,25 @@ static void plan_collect_sources(const char *workspace_root,
     free(full);
 }
 
-static char *plan_object_path(const char *group, const char *source)
+static void plan_group_sources(const KpWorkspace *workspace,
+                               const KpCompileGroup *group, KpStrVec *sources)
+{
+    for (size_t i = 0U; i < group->sources.len; i++)
+        plan_collect_sources(workspace->root, group->sources.items[i], sources);
+    kp_strvec_sort(sources);
+    if (sources->len == 0U)
+        kp_die("compile group '%s' has no source files", group->name);
+}
+
+static char *plan_object_path(const char *target, const char *group,
+                              const char *source)
 {
     KpStr path;
 
     kp_str_init(&path);
     kp_str_puts(&path, "build/obj/");
+    kp_str_puts(&path, target);
+    kp_str_putc(&path, '/');
     kp_str_puts(&path, group);
     kp_str_putc(&path, '/');
     kp_str_puts(&path, source);
@@ -94,6 +107,58 @@ static char *plan_elf_path(const char *output)
     return kp_str_take(&path);
 }
 
+static char *plan_expand(const KpTarget *target, const char *text)
+{
+    KpStr out;
+    const char *p = text;
+
+    kp_str_init(&out);
+    while (*p != '\0') {
+        if (p[0] == '$' && p[1] == '$') {
+            kp_str_putc(&out, '$');
+            p += 2U;
+        } else if (p[0] == '$' && (p[1] == '(' || p[1] == '{')) {
+            char close = p[1] == '(' ? ')' : '}';
+            const char *end = strchr(p + 2U, close);
+            const char *value;
+            char *name;
+
+            if (end == NULL || end == p + 2U)
+                kp_die("invalid build variable reference in '%s'", text);
+            name = kp_strndup(p + 2U, (size_t)(end - (p + 2U)));
+            value = kp_kvvec_get(&target->config, name);
+            if (value == NULL)
+                kp_die("undefined build variable '%s' in '%s'", name, text);
+            kp_str_puts(&out, value);
+            free(name);
+            p = end + 1U;
+        } else {
+            kp_str_putc(&out, *p);
+            p++;
+        }
+    }
+    return kp_str_take(&out);
+}
+
+static void plan_push_expanded(const KpTarget *target, KpStrVec *args,
+                               const char *text)
+{
+    kp_strvec_push_owned(args, plan_expand(target, text));
+}
+
+static void plan_push_include(const KpTarget *target, KpStrVec *args,
+                              const char *path)
+{
+    char *expanded = plan_expand(target, path);
+    KpStr flag;
+
+    kp_str_init(&flag);
+    kp_str_puts(&flag, "-I");
+    kp_str_puts(&flag, expanded);
+    kp_strvec_push_owned(args, kp_str_take(&flag));
+    free(expanded);
+}
+
 static int plan_find_package(const KpLock *lock, const char *name)
 {
     for (size_t i = 0U; i < lock->package_count; i++) {
@@ -103,19 +168,10 @@ static int plan_find_package(const KpLock *lock, const char *name)
     return -1;
 }
 
-static void plan_push_include(KpStrVec *args, const char *path)
-{
-    KpStr flag;
-
-    kp_str_init(&flag);
-    kp_str_puts(&flag, "-I");
-    kp_str_puts(&flag, path);
-    kp_strvec_push_owned(args, kp_str_take(&flag));
-}
-
 static void plan_add_package(const KpWorkspace *workspace, const KpLock *lock,
-                             const char *name, bool *visited,
-                             KpStrVec *cflags, KpStrVec *includes)
+                             const KpTarget *target, const char *name,
+                             bool *visited, KpStrVec *cflags,
+                             KpStrVec *includes)
 {
     int index = plan_find_package(lock, name);
     const KpLockPackage *package;
@@ -127,20 +183,21 @@ static void plan_add_package(const KpWorkspace *workspace, const KpLock *lock,
     visited[(size_t)index] = true;
     package = &lock->packages[(size_t)index];
     for (size_t i = 0U; i < package->build_cflags.len; i++)
-        kp_strvec_push(cflags, package->build_cflags.items[i]);
+        plan_push_expanded(target, cflags, package->build_cflags.items[i]);
     for (size_t i = 0U; i < package->include.len; i++) {
         char *package_dir = kp_path_join(workspace->vendor_abs,
                                          package->name);
         char *path = kp_path_join(package_dir, package->include.items[i]);
 
-        plan_push_include(includes, path);
+        plan_push_include(target, includes, path);
         free(package_dir);
         free(path);
     }
     for (size_t i = 0U; i < lock->dependency_count; i++) {
         if (strcmp(lock->dependencies[i].package, name) == 0)
-            plan_add_package(workspace, lock, lock->dependencies[i].name,
-                             visited, cflags, includes);
+            plan_add_package(workspace, lock, target,
+                             lock->dependencies[i].name, visited, cflags,
+                             includes);
     }
 }
 
@@ -181,14 +238,77 @@ static void plan_print_command(const KpStrVec *args)
     putchar('\n');
 }
 
-static void plan_group_sources(const KpWorkspace *workspace,
-                               const KpCompileGroup *group, KpStrVec *sources)
+static const KpCompileProfile *plan_find_profile(const KpTarget *target,
+                                                 const char *name)
 {
-    for (size_t i = 0U; i < group->sources.len; i++)
-        plan_collect_sources(workspace->root, group->sources.items[i], sources);
-    kp_strvec_sort(sources);
-    if (sources->len == 0U)
-        kp_die("compile group '%s' has no source files", group->name);
+    for (size_t i = 0U; i < target->compile_profile_count; i++) {
+        if (strcmp(target->compile_profiles[i].name, name) == 0)
+            return &target->compile_profiles[i];
+    }
+    return NULL;
+}
+
+static const KpCompileGroup *plan_find_group(const KpTarget *target,
+                                             const char *name)
+{
+    for (size_t i = 0U; i < target->compile_group_count; i++) {
+        if (strcmp(target->compile_groups[i].name, name) == 0)
+            return &target->compile_groups[i];
+    }
+    return NULL;
+}
+
+static const KpArchive *plan_find_archive(const KpTarget *target,
+                                          const char *name)
+{
+    for (size_t i = 0U; i < target->archive_count; i++) {
+        if (strcmp(target->archives[i].name, name) == 0)
+            return &target->archives[i];
+    }
+    return NULL;
+}
+
+static int plan_find_group_index(const KpTarget *target, const char *name)
+{
+    for (size_t i = 0U; i < target->compile_group_count; i++) {
+        if (strcmp(target->compile_groups[i].name, name) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
+static int plan_find_archive_index(const KpTarget *target, const char *name)
+{
+    for (size_t i = 0U; i < target->archive_count; i++) {
+        if (strcmp(target->archives[i].name, name) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
+static int plan_find_link_index(const KpTarget *target, const char *name)
+{
+    for (size_t i = 0U; i < target->link_target_count; i++) {
+        if (strcmp(target->link_targets[i].name, name) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
+static void plan_add_group_objects(const KpWorkspace *workspace,
+                                   const KpTarget *target,
+                                   const KpCompileGroup *group,
+                                   KpStrVec *args)
+{
+    KpStrVec sources;
+
+    kp_strvec_init(&sources);
+    plan_group_sources(workspace, group, &sources);
+    for (size_t i = 0U; i < sources.len; i++)
+        kp_strvec_push_owned(args, plan_object_path(target->name,
+                                                    group->name,
+                                                    sources.items[i]));
+    kp_strvec_free(&sources);
 }
 
 static void plan_print_compile_group(const KpWorkspace *workspace,
@@ -196,35 +316,48 @@ static void plan_print_compile_group(const KpWorkspace *workspace,
                                      const KpTarget *target,
                                      const KpCompileGroup *group)
 {
+    const KpCompileProfile *profile = NULL;
     bool *visited = kp_calloc(lock->package_count, sizeof(*visited));
     KpStrVec sources;
     KpStrVec cflags;
     KpStrVec includes;
     KpStrVec args;
 
+    if (group->profile != NULL && group->profile[0] != '\0')
+        profile = plan_find_profile(target, group->profile);
+    if (group->profile != NULL && profile == NULL)
+        kp_die("compile group '%s' references unknown profile '%s'",
+               group->name, group->profile);
     kp_strvec_init(&sources);
     kp_strvec_init(&cflags);
     kp_strvec_init(&includes);
     kp_strvec_init(&args);
     plan_group_sources(workspace, group, &sources);
     for (size_t i = 0U; i < group->deps.len; i++)
-        plan_add_package(workspace, lock, group->deps.items[i], visited,
-                         &cflags, &includes);
+        plan_add_package(workspace, lock, target, group->deps.items[i],
+                         visited, &cflags, &includes);
     printf("# kpm plan: compile group %s\n", group->name);
     for (size_t i = 0U; i < sources.len; i++) {
-        char *object = plan_object_path(group->name, sources.items[i]);
+        char *object = plan_object_path(target->name, group->name,
+                                        sources.items[i]);
 
         kp_strvec_free(&args);
         kp_strvec_init(&args);
         kp_strvec_push(&args, target->toolchain_cc);
-        for (size_t j = 0U; j < target->cflags.len; j++)
-            kp_strvec_push(&args, target->cflags.items[j]);
+        if (profile != NULL) {
+            for (size_t j = 0U; j < profile->cflags.len; j++)
+                plan_push_expanded(target, &args, profile->cflags.items[j]);
+        }
         for (size_t j = 0U; j < cflags.len; j++)
             kp_strvec_push(&args, cflags.items[j]);
         for (size_t j = 0U; j < group->cflags.len; j++)
-            kp_strvec_push(&args, group->cflags.items[j]);
+            plan_push_expanded(target, &args, group->cflags.items[j]);
         for (size_t j = 0U; j < group->include.len; j++)
-            plan_push_include(&args, group->include.items[j]);
+            plan_push_include(target, &args, group->include.items[j]);
+        if (profile != NULL) {
+            for (size_t j = 0U; j < profile->include.len; j++)
+                plan_push_include(target, &args, profile->include.items[j]);
+        }
         for (size_t j = 0U; j < includes.len; j++)
             kp_strvec_push(&args, includes.items[j]);
         kp_strvec_push(&args, "-c");
@@ -241,14 +374,28 @@ static void plan_print_compile_group(const KpWorkspace *workspace,
     kp_strvec_free(&args);
 }
 
-static const KpCompileGroup *plan_find_group(const KpTarget *target,
-                                             const char *name)
+static void plan_print_archive(const KpWorkspace *workspace,
+                               const KpTarget *target,
+                               const KpArchive *archive)
 {
-    for (size_t i = 0U; i < target->compile_group_count; i++) {
-        if (strcmp(target->compile_groups[i].name, name) == 0)
-            return &target->compile_groups[i];
+    KpStrVec args;
+
+    kp_strvec_init(&args);
+    kp_strvec_push(&args, target->toolchain_ar);
+    kp_strvec_push(&args, "rcs");
+    kp_strvec_push(&args, archive->output);
+    for (size_t i = 0U; i < archive->inputs.len; i++) {
+        const KpCompileGroup *group = plan_find_group(target,
+                                                      archive->inputs.items[i]);
+
+        if (group == NULL)
+            kp_die("archive '%s' references unknown compile group '%s'",
+                   archive->name, archive->inputs.items[i]);
+        plan_add_group_objects(workspace, target, group, &args);
     }
-    return NULL;
+    printf("# kpm plan: archive %s\n", archive->name);
+    plan_print_command(&args);
+    kp_strvec_free(&args);
 }
 
 static void plan_print_link_target(const KpWorkspace *workspace,
@@ -283,10 +430,8 @@ static void plan_print_link_target(const KpWorkspace *workspace,
         kp_str_puts(&flag, prelude);
         kp_strvec_push_owned(&args, kp_str_take(&flag));
     }
-    for (size_t i = 0U; i < target->ldflags.len; i++)
-        kp_strvec_push(&args, target->ldflags.items[i]);
     for (size_t i = 0U; i < link->ldflags.len; i++)
-        kp_strvec_push(&args, link->ldflags.items[i]);
+        plan_push_expanded(target, &args, link->ldflags.items[i]);
     if (link->linker_script != NULL) {
         KpStr flag;
 
@@ -298,21 +443,26 @@ static void plan_print_link_target(const KpWorkspace *workspace,
     kp_strvec_push(&args, "-o");
     kp_strvec_push(&args, elf);
     for (size_t i = 0U; i < link->inputs.len; i++) {
-        const KpCompileGroup *group = plan_find_group(target,
-                                                      link->inputs.items[i]);
-        KpStrVec sources;
+        const char *input = link->inputs.items[i];
+        const KpCompileGroup *group;
+        const KpArchive *archive;
 
-        if (group == NULL)
-            kp_die("link target '%s' references unknown compile group '%s'",
-                   link->name, link->inputs.items[i]);
-        kp_strvec_init(&sources);
-        plan_group_sources(workspace, group, &sources);
-        for (size_t j = 0U; j < sources.len; j++) {
-            char *object = plan_object_path(group->name, sources.items[j]);
-
-            kp_strvec_push_owned(&args, object);
+        if (input[0] == '-') {
+            plan_push_expanded(target, &args, input);
+            continue;
         }
-        kp_strvec_free(&sources);
+        group = plan_find_group(target, input);
+        if (group != NULL) {
+            plan_add_group_objects(workspace, target, group, &args);
+            continue;
+        }
+        archive = plan_find_archive(target, input);
+        if (archive != NULL) {
+            kp_strvec_push(&args, archive->output);
+            continue;
+        }
+        kp_die("link target '%s' references unknown input '%s'",
+               link->name, input);
     }
     plan_print_command(&args);
     if (strcmp(link->format, "binary") == 0) {
@@ -331,11 +481,70 @@ static void plan_print_link_target(const KpWorkspace *workspace,
     free(elf);
 }
 
+static bool plan_node_ready(const KpTarget *target, size_t node,
+                            const bool *printed)
+{
+    size_t group_count = target->compile_group_count;
+    size_t archive_count = target->archive_count;
+    size_t archive_base = group_count;
+    size_t link_base = group_count + archive_count;
+
+    if (node < group_count) {
+        const KpCompileGroup *group = &target->compile_groups[node];
+
+        for (size_t i = 0U; i < group->needs.len; i++) {
+            int link = plan_find_link_index(target, group->needs.items[i]);
+
+            if (link < 0 ||
+                !printed[link_base + (size_t)link])
+                return false;
+        }
+        return true;
+    }
+    if (node < link_base) {
+        const KpArchive *archive = &target->archives[node - archive_base];
+
+        for (size_t i = 0U; i < archive->inputs.len; i++) {
+            int group = plan_find_group_index(target, archive->inputs.items[i]);
+
+            if (group < 0 || !printed[(size_t)group])
+                return false;
+        }
+        return true;
+    }
+    {
+        const KpLinkTarget *link = &target->link_targets[node - link_base];
+
+        for (size_t i = 0U; i < link->inputs.len; i++) {
+            const char *input = link->inputs.items[i];
+            int group;
+            int archive;
+
+            if (input[0] == '-')
+                continue;
+            group = plan_find_group_index(target, input);
+            if (group >= 0) {
+                if (!printed[(size_t)group])
+                    return false;
+                continue;
+            }
+            archive = plan_find_archive_index(target, input);
+            if (archive < 0 || !printed[archive_base + (size_t)archive])
+                return false;
+        }
+        return true;
+    }
+}
+
 int kp_cmd_plan(const KpWorkspace *workspace, const char *target_name)
 {
     const KpTarget *target = kp_select_target(workspace, target_name);
     KpLock lock;
     char *prelude;
+    size_t node_count;
+    bool *printed;
+    size_t printed_count = 0U;
+    size_t link_base;
 
     kp_load_verified_lock(workspace, &lock);
     if (target->compile_group_count == 0U ||
@@ -346,12 +555,40 @@ int kp_cmd_plan(const KpWorkspace *workspace, const char *target_name)
     }
     printf("# kpm plan: target %s\n", target->name);
     prelude = kp_write_linker_prelude(workspace, &lock);
-    for (size_t i = 0U; i < target->compile_group_count; i++)
-        plan_print_compile_group(workspace, &lock, target,
-                                 &target->compile_groups[i]);
-    for (size_t i = 0U; i < target->link_target_count; i++)
-        plan_print_link_target(workspace, target,
-                               &target->link_targets[i], prelude);
+    node_count = target->compile_group_count + target->archive_count +
+                 target->link_target_count;
+    link_base = target->compile_group_count + target->archive_count;
+    printed = kp_calloc(node_count, sizeof(*printed));
+    while (printed_count < node_count) {
+        bool progress = false;
+
+        for (size_t i = 0U; i < node_count; i++) {
+            if (printed[i] || !plan_node_ready(target, i, printed))
+                continue;
+            if (i < target->compile_group_count)
+                plan_print_compile_group(workspace, &lock, target,
+                                         &target->compile_groups[i]);
+            else if (i < link_base)
+                plan_print_archive(workspace, target,
+                                   &target->archives[i -
+                                                     target->compile_group_count]);
+            else
+                plan_print_link_target(workspace, target,
+                                       &target->link_targets[i - link_base],
+                                       prelude);
+            printed[i] = true;
+            printed_count++;
+            progress = true;
+        }
+        if (!progress) {
+            free(printed);
+            free(prelude);
+            kp_lock_free(&lock);
+            kp_die("target '%s' build graph contains a dependency cycle",
+                   target->name);
+        }
+    }
+    free(printed);
     free(prelude);
     kp_lock_free(&lock);
     return 0;

@@ -76,7 +76,7 @@ kpm sync --update
 
 ## 构建
 
-构建 `kpm` 自身要求 C11 编译器、GNU make、`git`；`kpm list` / `kpm explain` 还需要 `curl`。项目编译需要一个 C 编译器和 `objcopy`：新 build graph 通过 `[toolchain].cc` / `objcopy` 指定，旧 `[build]` 使用 `compiler` / `objcopy`。阶段 1 的 `kpm plan` 只打印命令，不调用编译器。当前不引入外部 `ninja`；执行器与是否 vendoring Ninja 源码由后续阶段决定，见 ADR。
+构建 `kpm` 自身要求 C11 编译器、GNU make、`git`；`kpm list` / `kpm explain` 还需要 `curl`。项目编译需要一个 C 编译器、`ar` 和 `objcopy`：新 build graph 通过 `[toolchain].cc` / `.ar` / `.objcopy` 指定，旧 `[build]` 使用 `compiler` / `objcopy`。阶段 1 的 `kpm plan` 只打印命令，不调用编译器。当前不引入外部 `ninja`；执行器与是否 vendoring Ninja 源码由后续阶段决定，见 ADR。
 
 ```sh
 make                 # 生成 build/kpm
@@ -343,47 +343,54 @@ arch = "x86_64"
 platform = "qemu-q35"
 boot = "multiboot1"
 
-[compile]
-cflags = ["-ffreestanding", "-fno-pic", "-fno-pie"]
-ldflags = ["-nostdlib"]
-
 [toolchain]
-cc = "cc"
+cc = "gcc"
+ar = "ar"
 objcopy = "objcopy"
+
+[[compile_profile]]
+name = "kernel"
+cflags = ["-mcmodel=small", "-DCPU=$(SMP)"]
+include = ["kernel/include"]
 
 [[compile_group]]
 name = "kb"
 sources = ["ports/kb/kb_impl.c"]
-deps = ["kb", "ktypes"]
-cflags = ["-mcmodel=small"]
-include = ["kernel/include"]
+deps = ["kb"]
+profile = "kernel"
+
+[[compile_group]]
+name = "user_elf"
+sources = ["kernel/arch/x86_64/user_elf.S"]
+profile = "kernel"
+needs = ["user"]
+
+[[archive]]
+name = "kt_lib"
+inputs = ["kt"]
+output = "build/libkt.a"
 
 [[link_target]]
 name = "kernel"
-inputs = ["kb", "kt", "km", "ks", "kernel"]
-ldflags = ["-Wl,-z,noexecstack"]
+inputs = ["-Wl,--start-group", "kernel", "kt_lib", "-Wl,--end-group"]
+ldflags = ["-nostdlib"]
 linker_script = "kernel/arch/x86_64/link.ld"
 output = "build/kernel.bin"
 format = "binary"
 ```
 
-- `[compile].cflags` / `ldflags` 是平台 baseline，不是整个项目的唯一 flags。
-- `[toolchain]` 可选；`cc` 缺省 `cc`，`objcopy` 缺省 `objcopy`。工具链路径不进入 lock。
-- `[[compile_group]]` 是编译单元：`sources` 支持文件和目录（递归扫描 `.c`/`.S`/`.s`）；
-  `deps` 是 package 依赖；`cflags` 是该组额外 flags；`include` 是该组额外 include；
-  需要不同 flags 的文件应拆成不同 group。
-- `[[link_target]]` 是一个独立链接产物：`inputs` 按链接顺序引用 compile group；
-  `ldflags`、`linker_script`、`output`、`format` 都归属于这个产物。`format` 为
-  `binary`（默认，需要 objcopy）或 `elf`。一个 target 可以有多个 link target。
-- compile group 的 package 依赖决定它拿到的 package include 和 package
-  `build.cflags`；不会拿到无关 package 的 flags。
-- 编译参数顺序：target cflags → package build cflags（依赖闭包）→ group cflags →
-  group include → package include。链接参数顺序：link prelude → target ldflags →
-  link target ldflags → linker script → 输出和输入对象。
-- target 配置哈希包含 `[compile]` baseline、compile groups 和 link targets；
-  修改任一项都要 `kpm sync --update`。
-- 阶段 1 只实现 `kpm plan`，**不执行**编译/链接，也不支持 static archive、
-  `--whole-archive`、package link requirements 或 package-owned compile source。
+- 新 build graph 是**自包含**的：它不继承旧 `[compile]` baseline；旧字段只供旧 `kpm build`/Makefile 路径使用。
+- `[toolchain]` 可选；`cc` 缺省 `cc`，`ar` 缺省 `ar`，`objcopy` 缺省 `objcopy`。工具链路径不进入 lock。
+- `[[compile_profile]]` 是可复用的 cflags/include 集合，不包含 package 依赖。
+- `[[compile_group]]` 是编译单元：`sources` 支持文件和目录（递归扫描 `.c`/`.S`/`.s`）；`deps` 是 package 依赖；`profile` 可选；`needs` 是对 link target 的依赖；`cflags`、`include` 是该组额外设置。
+- `[[archive]]` 用 `ar rcs` 把若干 compile group 合成静态库；`[[link_target]]` 的 `inputs` 是**有序链接项**，普通名字可以引用 compile group 或 archive，以 `-` 开头的项原样作为 linker 参数，因此可写 `-Wl,--whole-archive`。
+- compile profile/group 的 package 依赖闭包决定它拿到的 package include 和 package `build.cflags`；不会拿到无关 package 的 flags。
+- 编译参数顺序：profile cflags → package build cflags（依赖闭包）→ group cflags → group include → profile include → package include。链接参数顺序：link prelude → link target ldflags → linker script → 输出和有序 link items。
+- flags 中可以用 `$(NAME)` 或 `${NAME}` 引用 target `[config]` 的值；`kpm plan` 在生成计划时展开，不经过 shell。
+- 目标文件路径按 target 隔离：`build/obj/<target>/<group>/<source>.o`。
+- `kpm plan` 按依赖排序输出：compile group 的 `needs`、archive 输入和 link target 输入都会形成先后关系。
+- target 配置哈希包含 compile profiles、compile groups、archives 和 link targets；旧 `[compile]` 仍因兼容旧构建而参与哈希。修改 task graph 后需要 `kpm sync --update`。
+- 阶段 1 只实现 `kpm plan`，**不执行**编译/链接；package link requirements 和 package-owned compile source 尚未实现。
 
 ### 旧构建入口（冻结原型）
 
@@ -412,7 +419,8 @@ run = ["qemu-system-x86_64", "-machine", "q35", "-kernel", "build/hello.bin"]
   `build/<target>.bin`，并生成同名 `.elf`。
 - `[commands].build` 存在时覆盖 `[build]`；`[commands].run` 是 `kpm run` 的 argv。
 - 旧字段沿用既有规则：`[compile]` 进入 target 配置哈希，`[commands]` / `[build]`
-  不进入；新 build graph 的 compile groups / link targets 会进入 target 配置哈希。
+  不进入；新 build graph 的 profiles / groups / archives / link targets 也会进入 target 配置哈希。
+  新 build graph 不读取旧 `[compile]` 的 flags。
 
 ### 命令环境变量
 
@@ -494,7 +502,7 @@ resolved = "0.1.0"
 - 生成器 argv 和 `generator_version`；
 - include 目录和 package build cflags；
 - 每个 artifact 的 SHA-256 和大小；
-- 每个 target 的配置哈希（包含 `[compile]` baseline、compile groups 和 link targets）、cflags 和 ldflags；
+- 每个 target 的配置哈希（包含旧 `[compile]`，以及 compile profiles、groups、archives、link targets）、cflags 和 ldflags；
 - 依赖约束和解析到的版本。
 
 target 配置哈希固定 build graph，但不记录生成的编译/链接命令行；`kpm plan` 是 target 文件、
@@ -565,9 +573,10 @@ kpm sync --update
 `default_target`。它不执行编译或链接，不创建 build 输出；只会生成 `.kpm` 下的
 link prelude（若存在 `.ld` artifact）。
 
-输出包含每个 compile group 的每个源文件的 `cc -c ...` 命令，以及每个 link target
-的链接命令；binary 输出还会附带 `objcopy` 命令。当前阶段没有 static archive、
-`--whole-archive` 或 package link requirements。详见 [docs/build-model.md](docs/build-model.md)。
+输出按依赖顺序包含每个 compile group 的每个源文件的 `cc -c ...` 命令、每个 archive 的
+`ar rcs` 命令、每个 link target 的链接命令；binary 输出还会附带 `objcopy` 命令。
+支持 static archive、`--whole-archive` 和 compile group 对 link target 的 `needs`
+依赖；当前没有 package link requirements 和 executor。详见 [docs/build-model.md](docs/build-model.md)。
 
 ### `kpm build [--target NAME]`
 
@@ -672,7 +681,7 @@ workspace kt-demo
   `add` 解析 registry 依赖或显式 source；
 - 内置 `[build]` 完成源码编译、链接和 objcopy，`run` 直接执行 argv；
 - `plan` 为每个 compile group 输出独立 flags，应用 package `build.cflags`，并为一个 target
-  输出多个 link target（kernel 与 user ELF）；它不创建 build 输出；
+  输出多个 link target、archive、link item 和依赖顺序；它不创建 build 输出；
 - target 的 compile/link graph 改变后，`plan` 需要先 `kpm sync --update`；
 - `build`/`run` 只构建、运行指定 target；
 - `test-matrix` 遍历多个 target；
@@ -695,7 +704,7 @@ workspace kt-demo
 10. registry 只支持只读静态 index 和服务端 Git 镜像；没有发布/认证、多版本求解、直接安装预生成产物和本地 registry 缓存。
 11. 旧内置构建每次重新编译全部源码；没有增量构建、每文件 flags、build cache 或通用 build.rs。
 12. 阶段 1 的新 build graph 只生成 plan，`kpm build` 仍走旧入口；执行器尚未实现。
-13. 新 build graph 尚无 static archive、`--whole-archive`、package link requirements 或 package-owned compile source。
+13. 新 build graph 尚无 package link requirements 或 package-owned compile source。
 14. 新 build graph 没有 per-file 覆盖；不同 flags 的源文件需要拆成不同 compile group。
 15. 执行器与 Ninja 是否 vendoring 尚未决定；当前不引入外部 `ninja`，工具链路径也不进入 lock。
 
@@ -714,9 +723,10 @@ kpm 本身不硬编码包名或目录布局；当前已经按下面的方式接�
 - `kt-demo/run.sh` 默认先尝试 KVM，KVM 初始化失败时回退 TCG，供
   `kpm test-matrix` 在不同的本机/CI 环境里执行。
 
-`kt-demo` 使用 `[commands]` 调用 Makefile/run.sh 的方式仍然兼容；它还没有迁移到新的
-`[[compile_group]]` / `[[link_target]]` build graph。迁移顺序是先让 `kpm plan` 等价复现
-`kt-demo` 的 Makefile，再迁移 `kpm init` 的 hello 模板。
+`kt-demo` 现在在两个 target 中同时保留了两套入口：旧的 `[commands]` 调用 Makefile/run.sh，
+以及新的 `[[compile_profile]]` / `[[compile_group]]` / `[[archive]]` / `[[link_target]]`
+build graph。`kpm plan` 已能复现它的 kernel/user/check-link/high-smoke 构建命令，
+并已在 QEMU 上执行验证；`kpm build` 迁移要在 executor 完成后进行。
 
 后续接入 `kb` 等包时，只需要在包仓库增加 `kpackage.toml`，在 workspace 的
 `[[package]]` 中登记 source，并在 target 中配置依赖的构建/运行命令；如果

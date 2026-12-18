@@ -455,18 +455,23 @@ arch = "x86_64"
 platform = "qemu-q35"
 boot = "multiboot1"
 
-[compile]
-cflags = ["-O2", "-DCOMMON=1"]
-ldflags = ["-nostdlib"]
+[config]
+SMP = "4"
 
 [toolchain]
 cc = "cc"
+ar = "ar"
 objcopy = "objcopy"
+
+[[compile_profile]]
+name = "base"
+cflags = ["-O2", "-DCOMMON=1", "-DCPU=$(SMP)"]
 
 [[compile_group]]
 name = "kb"
 sources = ["src/kb_impl.c"]
 deps = ["liba"]
+profile = "base"
 cflags = ["-DKB_GROUP=1"]
 include = ["src/include"]
 
@@ -474,28 +479,43 @@ include = ["src/include"]
 name = "kt"
 sources = ["src/kt_impl.c"]
 deps = ["libb"]
+profile = "base"
 cflags = ["-DKT_GROUP=1"]
 
 [[compile_group]]
 name = "km"
 sources = ["src/km_impl.c"]
 deps = ["liba"]
+profile = "base"
 cflags = ["-DKM_GROUP=1"]
 
 [[compile_group]]
 name = "ks"
 sources = ["src/ks_impl.c"]
 deps = ["libb"]
+profile = "base"
 cflags = ["-DKS_GROUP=1"]
 
 [[compile_group]]
 name = "user"
 sources = ["src/user.c"]
+profile = "base"
 cflags = ["-fPIE"]
+
+[[compile_group]]
+name = "user_elf"
+sources = ["src/user_elf.S"]
+profile = "base"
+needs = ["user"]
+
+[[archive]]
+name = "kb_lib"
+inputs = ["kb"]
+output = "build/libkb.a"
 
 [[link_target]]
 name = "kernel"
-inputs = ["kb", "kt", "km", "ks"]
+inputs = ["-Wl,--start-group", "kb_lib", "kt", "km", "ks", "user_elf", "-Wl,--end-group"]
 ldflags = ["-Wl,-z,noexecstack"]
 linker_script = "kernel.ld"
 output = "build/kernel.bin"
@@ -511,6 +531,7 @@ EOF
 for f in kb_impl kt_impl km_impl ks_impl user; do
     printf 'int %s_symbol;\n' "$f" > "$TMP/plan-ws/src/$f.c"
 done
+printf 'int user_elf_symbol;\n' > "$TMP/plan-ws/src/user_elf.S"
 cat > "$TMP/plan-ws/kernel.ld" <<'EOF'
 ENTRY(_start)
 SECTIONS { .text : { *(.text .text.*) } }
@@ -527,6 +548,8 @@ grep -Fxq '# kpm plan: compile group kt' "$TMP/plan.out" || fail "plan misses kt
 grep -Fxq '# kpm plan: compile group km' "$TMP/plan.out" || fail "plan misses km group"
 grep -Fxq '# kpm plan: compile group ks' "$TMP/plan.out" || fail "plan misses ks group"
 grep -Fxq '# kpm plan: compile group user' "$TMP/plan.out" || fail "plan misses user group"
+grep -Fxq '# kpm plan: compile group user_elf' "$TMP/plan.out" || fail "plan misses user_elf group"
+grep -Fxq '# kpm plan: archive kb_lib' "$TMP/plan.out" || fail "plan misses kb_lib archive"
 grep -Fxq '# kpm plan: link target kernel' "$TMP/plan.out" || fail "plan misses kernel link"
 grep -Fxq '# kpm plan: link target user' "$TMP/plan.out" || fail "plan misses user link"
 kb_line=$(grep -F -- '-c src/kb_impl.c' "$TMP/plan.out")
@@ -534,10 +557,13 @@ kt_line=$(grep -F -- '-c src/kt_impl.c' "$TMP/plan.out")
 km_line=$(grep -F -- '-c src/km_impl.c' "$TMP/plan.out")
 ks_line=$(grep -F -- '-c src/ks_impl.c' "$TMP/plan.out")
 user_line=$(grep -F -- '-c src/user.c' "$TMP/plan.out")
+user_elf_line=$(grep -F -- '-c src/user_elf.S' "$TMP/plan.out")
 printf '%s\n' "$kb_line" | grep -q -- '-DKB_GROUP=1' || fail "kb group lacks its cflag"
 printf '%s\n' "$kt_line" | grep -q -- '-DKT_GROUP=1' || fail "kt group lacks its cflag"
 printf '%s\n' "$km_line" | grep -q -- '-DKM_GROUP=1' || fail "km group lacks its cflag"
 printf '%s\n' "$ks_line" | grep -q -- '-DKS_GROUP=1' || fail "ks group lacks its cflag"
+printf '%s\n' "$kb_line" | grep -q -- '-DCOMMON=1' || fail "kb group misses profile cflag"
+printf '%s\n' "$kb_line" | grep -q -- '-DCPU=4' || fail "profile config variable was not expanded"
 printf '%s\n' "$kb_line" | grep -q -- '-DLIBA_PKG=1' || fail "kb group misses liba build cflags"
 if printf '%s\n' "$kb_line" | grep -q -- '-DLIBB_PKG=1'; then
     fail "kb group unexpectedly gets libb cflags"
@@ -553,8 +579,13 @@ fi
 printf '%s\n' "$kb_line" | grep -q -- '-Isrc/include' || fail "kb group misses project include"
 printf '%s\n' "$kb_line" | grep -q -- "-I$TMP/plan-ws/.kpm/vendor/liba/include" || \
     fail "kb group misses package include"
+grep -Fxq 'ar rcs build/libkb.a build/obj/plan/kb/src/kb_impl.c.o' "$TMP/plan.out" || \
+    fail "plan misses archive command"
 kernel_link=$(grep -F -- '-o build/kernel.elf' "$TMP/plan.out")
 user_link=$(grep -F -- '-o build/user.elf' "$TMP/plan.out")
+printf '%s\n' "$kernel_link" | grep -q -- '-Wl,--start-group build/libkb.a' || \
+    fail "kernel link misses ordered archive input"
+printf '%s\n' "$kernel_link" | grep -q -- '-Wl,--end-group' || fail "kernel link misses group end"
 printf '%s\n' "$kernel_link" | grep -q -- '-Wl,-T,kernel.ld' || fail "kernel link misses its linker script"
 printf '%s\n' "$kernel_link" | grep -q -- '-Wl,-z,noexecstack' || fail "kernel link misses its ldflags"
 if printf '%s\n' "$kernel_link" | grep -q -- '-static-pie'; then
@@ -570,6 +601,13 @@ grep -Fq -- 'objcopy -O binary build/kernel.elf build/kernel.bin' "$TMP/plan.out
 if grep -Fq -- 'objcopy -O binary build/user.elf' "$TMP/plan.out"; then
     fail "plan unexpectedly objcopies the ELF user output"
 fi
+user_link_header=$(grep -n '^# kpm plan: link target user$' "$TMP/plan.out" | cut -d: -f1)
+user_elf_header=$(grep -n '^# kpm plan: compile group user_elf$' "$TMP/plan.out" | cut -d: -f1)
+[ -n "$user_link_header" ] && [ -n "$user_elf_header" ] && \
+    [ "$user_link_header" -lt "$user_elf_header" ] || \
+    fail "plan does not order user link before user_elf compile"
+printf '%s\n' "$user_elf_line" | grep -q -- '-DCPU=4' || \
+    fail "user_elf group misses expanded profile flags"
 if [ -e "$TMP/plan-ws/build" ]; then
     fail "plan unexpectedly created build outputs"
 fi

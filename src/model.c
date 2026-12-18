@@ -183,10 +183,16 @@ static const char *const compile_keys[] = {
     "cflags", "ldflags", NULL
 };
 static const char *const toolchain_keys[] = {
-    "cc", "objcopy", NULL
+    "cc", "ar", "objcopy", NULL
+};
+static const char *const compile_profile_keys[] = {
+    "name", "cflags", "include", NULL
 };
 static const char *const compile_group_keys[] = {
-    "name", "sources", "deps", "cflags", "include", NULL
+    "name", "sources", "deps", "needs", "profile", "cflags", "include", NULL
+};
+static const char *const archive_keys[] = {
+    "name", "inputs", "output", NULL
 };
 static const char *const link_target_keys[] = {
     "name", "inputs", "ldflags", "linker_script", "output", "format", NULL
@@ -263,8 +269,14 @@ static void validate_target_schema(const TomlDoc *doc, const char *file)
         } else if (strcmp(entry->section, "toolchain") == 0) {
             if (!key_in_list(toolchain_keys, entry->key))
                 reject_unknown_key(file, entry);
+        } else if (strcmp(entry->section, "compile_profile") == 0) {
+            if (!key_in_list(compile_profile_keys, entry->key))
+                reject_unknown_key(file, entry);
         } else if (strcmp(entry->section, "compile_group") == 0) {
             if (!key_in_list(compile_group_keys, entry->key))
+                reject_unknown_key(file, entry);
+        } else if (strcmp(entry->section, "archive") == 0) {
+            if (!key_in_list(archive_keys, entry->key))
                 reject_unknown_key(file, entry);
         } else if (strcmp(entry->section, "link_target") == 0) {
             if (!key_in_list(link_target_keys, entry->key))
@@ -468,6 +480,15 @@ char *kp_target_config_hash(const KpTarget *target)
         hash_field(&buffer, "cflags", target->cflags.items[i]);
     for (size_t i = 0U; i < target->ldflags.len; i++)
         hash_field(&buffer, "ldflags", target->ldflags.items[i]);
+    for (size_t i = 0U; i < target->compile_profile_count; i++) {
+        const KpCompileProfile *profile = &target->compile_profiles[i];
+
+        hash_field(&buffer, "compile_profile.name", profile->name);
+        for (size_t j = 0U; j < profile->cflags.len; j++)
+            hash_field(&buffer, "compile_profile.cflag", profile->cflags.items[j]);
+        for (size_t j = 0U; j < profile->include.len; j++)
+            hash_field(&buffer, "compile_profile.include", profile->include.items[j]);
+    }
     for (size_t i = 0U; i < target->compile_group_count; i++) {
         const KpCompileGroup *group = &target->compile_groups[i];
 
@@ -476,10 +497,22 @@ char *kp_target_config_hash(const KpTarget *target)
             hash_field(&buffer, "compile_group.source", group->sources.items[j]);
         for (size_t j = 0U; j < group->deps.len; j++)
             hash_field(&buffer, "compile_group.dep", group->deps.items[j]);
+        for (size_t j = 0U; j < group->needs.len; j++)
+            hash_field(&buffer, "compile_group.need", group->needs.items[j]);
+        if (group->profile != NULL)
+            hash_field(&buffer, "compile_group.profile", group->profile);
         for (size_t j = 0U; j < group->cflags.len; j++)
             hash_field(&buffer, "compile_group.cflag", group->cflags.items[j]);
         for (size_t j = 0U; j < group->include.len; j++)
             hash_field(&buffer, "compile_group.include", group->include.items[j]);
+    }
+    for (size_t i = 0U; i < target->archive_count; i++) {
+        const KpArchive *archive = &target->archives[i];
+
+        hash_field(&buffer, "archive.name", archive->name);
+        for (size_t j = 0U; j < archive->inputs.len; j++)
+            hash_field(&buffer, "archive.input", archive->inputs.items[j]);
+        hash_field(&buffer, "archive.output", archive->output);
     }
     for (size_t i = 0U; i < target->link_target_count; i++) {
         const KpLinkTarget *link = &target->link_targets[i];
@@ -501,14 +534,32 @@ char *kp_target_config_hash(const KpTarget *target)
     return kp_strdup(digest);
 }
 
+static void compile_profile_free(KpCompileProfile *profile)
+{
+    free(profile->name);
+    kp_strvec_free(&profile->cflags);
+    kp_strvec_free(&profile->include);
+    memset(profile, 0, sizeof(*profile));
+}
+
 static void compile_group_free(KpCompileGroup *group)
 {
     free(group->name);
+    free(group->profile);
     kp_strvec_free(&group->sources);
     kp_strvec_free(&group->deps);
+    kp_strvec_free(&group->needs);
     kp_strvec_free(&group->cflags);
     kp_strvec_free(&group->include);
     memset(group, 0, sizeof(*group));
+}
+
+static void archive_free(KpArchive *archive)
+{
+    free(archive->name);
+    kp_strvec_free(&archive->inputs);
+    free(archive->output);
+    memset(archive, 0, sizeof(*archive));
 }
 
 static void link_target_free(KpLinkTarget *link)
@@ -542,10 +593,17 @@ static void target_free(KpTarget *target)
     kp_strvec_free(&target->build_sources);
     kp_strvec_free(&target->build_include);
     free(target->toolchain_cc);
+    free(target->toolchain_ar);
     free(target->toolchain_objcopy);
+    for (size_t i = 0U; i < target->compile_profile_count; i++)
+        compile_profile_free(&target->compile_profiles[i]);
+    free(target->compile_profiles);
     for (size_t i = 0U; i < target->compile_group_count; i++)
         compile_group_free(&target->compile_groups[i]);
     free(target->compile_groups);
+    for (size_t i = 0U; i < target->archive_count; i++)
+        archive_free(&target->archives[i]);
+    free(target->archives);
     for (size_t i = 0U; i < target->link_target_count; i++)
         link_target_free(&target->link_targets[i]);
     free(target->link_targets);
@@ -585,7 +643,9 @@ static void target_load_file(const char *workspace_root, const char *relative,
     require_table(&doc, path, "config", false);
     require_table(&doc, path, "build", false);
     require_table(&doc, path, "toolchain", false);
+    require_array_table(&doc, path, "compile_profile", false);
     require_array_table(&doc, path, "compile_group", false);
+    require_array_table(&doc, path, "archive", false);
     require_array_table(&doc, path, "link_target", false);
     read_string_array(&doc, path, "compile", -1, "cflags", false, true,
                       &target->cflags);
@@ -655,6 +715,7 @@ static void target_load_file(const char *workspace_root, const char *relative,
         }
     }
     target->toolchain_cc = kp_strdup("cc");
+    target->toolchain_ar = kp_strdup("ar");
     target->toolchain_objcopy = kp_strdup("objcopy");
     if (toml_section_exists(&doc, "toolchain")) {
         const TomlEntry *entry = optional_entry(&doc, "toolchain", -1, "cc");
@@ -666,6 +727,14 @@ static void target_load_file(const char *workspace_root, const char *relative,
             free(target->toolchain_cc);
             target->toolchain_cc = kp_strdup(entry->value.string);
         }
+        entry = optional_entry(&doc, "toolchain", -1, "ar");
+        if (entry != NULL) {
+            if (entry->value.type != TOML_STRING ||
+                entry->value.string[0] == '\0')
+                die_at(path, "[toolchain].ar must be a non-empty string");
+            free(target->toolchain_ar);
+            target->toolchain_ar = kp_strdup(entry->value.string);
+        }
         entry = optional_entry(&doc, "toolchain", -1, "objcopy");
         if (entry != NULL) {
             if (entry->value.type != TOML_STRING ||
@@ -673,6 +742,33 @@ static void target_load_file(const char *workspace_root, const char *relative,
                 die_at(path, "[toolchain].objcopy must be a non-empty string");
             free(target->toolchain_objcopy);
             target->toolchain_objcopy = kp_strdup(entry->value.string);
+        }
+    }
+    target->compile_profile_count = toml_array_count(&doc, "compile_profile");
+    target->compile_profiles = kp_calloc(target->compile_profile_count,
+                                         sizeof(*target->compile_profiles));
+    for (size_t i = 0U; i < target->compile_profile_count; i++) {
+        KpCompileProfile *profile = &target->compile_profiles[i];
+        int idx = (int)i;
+
+        kp_strvec_init(&profile->cflags);
+        kp_strvec_init(&profile->include);
+        profile->name = kp_strdup(want_string(&doc, path, "compile_profile",
+                                              idx, "name"));
+        if (!kp_valid_name(profile->name))
+            die_at(path, "invalid compile profile name '%s'", profile->name);
+        for (size_t j = 0U; j < i; j++) {
+            if (strcmp(target->compile_profiles[j].name, profile->name) == 0)
+                die_at(path, "duplicate compile profile '%s'", profile->name);
+        }
+        read_string_array(&doc, path, "compile_profile", idx, "cflags", false,
+                          true, &profile->cflags);
+        read_string_array(&doc, path, "compile_profile", idx, "include", false,
+                          true, &profile->include);
+        for (size_t j = 0U; j < profile->include.len; j++) {
+            if (!kp_is_safe_relpath(profile->include.items[j]))
+                die_at(path, "[compile_profile].include[%zu] must be a safe relative path",
+                       j);
         }
     }
     target->compile_group_count = toml_array_count(&doc, "compile_group");
@@ -684,6 +780,7 @@ static void target_load_file(const char *workspace_root, const char *relative,
 
         kp_strvec_init(&group->sources);
         kp_strvec_init(&group->deps);
+        kp_strvec_init(&group->needs);
         kp_strvec_init(&group->cflags);
         kp_strvec_init(&group->include);
         group->name = kp_strdup(want_string(&doc, path, "compile_group", idx,
@@ -698,6 +795,19 @@ static void target_load_file(const char *workspace_root, const char *relative,
                           false, &group->sources);
         read_string_array(&doc, path, "compile_group", idx, "deps", false,
                           true, &group->deps);
+        read_string_array(&doc, path, "compile_group", idx, "needs", false,
+                          true, &group->needs);
+        {
+            const TomlEntry *entry = optional_entry(&doc, "compile_group",
+                                                    idx, "profile");
+
+            if (entry != NULL) {
+                if (entry->value.type != TOML_STRING ||
+                    entry->value.string[0] == '\0')
+                    die_at(path, "[compile_group].profile must be a non-empty string");
+                group->profile = kp_strdup(entry->value.string);
+            }
+        }
         read_string_array(&doc, path, "compile_group", idx, "cflags", false,
                           true, &group->cflags);
         read_string_array(&doc, path, "compile_group", idx, "include", false,
@@ -717,6 +827,70 @@ static void target_load_file(const char *workspace_root, const char *relative,
                 die_at(path, "invalid compile group dependency '%s'",
                        group->deps.items[j]);
         }
+        for (size_t j = 0U; j < group->needs.len; j++) {
+            if (!kp_valid_name(group->needs.items[j]))
+                die_at(path, "invalid compile group link dependency '%s'",
+                       group->needs.items[j]);
+        }
+        if (group->profile != NULL) {
+            bool found = false;
+
+            for (size_t j = 0U; j < target->compile_profile_count; j++) {
+                if (strcmp(target->compile_profiles[j].name,
+                           group->profile) == 0) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+                die_at(path, "compile group '%s' references unknown profile '%s'",
+                       group->name, group->profile);
+        }
+    }
+    target->archive_count = toml_array_count(&doc, "archive");
+    target->archives = kp_calloc(target->archive_count,
+                                 sizeof(*target->archives));
+    for (size_t i = 0U; i < target->archive_count; i++) {
+        KpArchive *archive = &target->archives[i];
+        int idx = (int)i;
+
+        kp_strvec_init(&archive->inputs);
+        archive->name = kp_strdup(want_string(&doc, path, "archive", idx,
+                                              "name"));
+        if (!kp_valid_name(archive->name))
+            die_at(path, "invalid archive name '%s'", archive->name);
+        for (size_t j = 0U; j < i; j++) {
+            if (strcmp(target->archives[j].name, archive->name) == 0)
+                die_at(path, "duplicate archive '%s'", archive->name);
+        }
+        for (size_t j = 0U; j < target->compile_group_count; j++) {
+            if (strcmp(target->compile_groups[j].name, archive->name) == 0)
+                die_at(path, "archive '%s' conflicts with compile group name",
+                       archive->name);
+        }
+        read_string_array(&doc, path, "archive", idx, "inputs", true, false,
+                          &archive->inputs);
+        for (size_t j = 0U; j < archive->inputs.len; j++) {
+            bool found = false;
+
+            if (!kp_valid_name(archive->inputs.items[j]))
+                die_at(path, "invalid archive input '%s'",
+                       archive->inputs.items[j]);
+            for (size_t k = 0U; k < target->compile_group_count; k++) {
+                if (strcmp(target->compile_groups[k].name,
+                           archive->inputs.items[j]) == 0) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+                die_at(path, "archive '%s' references unknown compile group '%s'",
+                       archive->name, archive->inputs.items[j]);
+        }
+        archive->output = kp_strdup(want_string(&doc, path, "archive", idx,
+                                                "output"));
+        if (!kp_is_safe_relpath(archive->output))
+            die_at(path, "[archive].output must be a safe relative path");
     }
     target->link_target_count = toml_array_count(&doc, "link_target");
     target->link_targets = kp_calloc(target->link_target_count,
@@ -741,6 +915,8 @@ static void target_load_file(const char *workspace_root, const char *relative,
         read_string_array(&doc, path, "link_target", idx, "ldflags", false,
                           true, &link->ldflags);
         for (size_t j = 0U; j < link->inputs.len; j++) {
+            if (link->inputs.items[j][0] == '-')
+                continue;
             if (!kp_valid_name(link->inputs.items[j]))
                 die_at(path, "invalid link target input '%s'",
                        link->inputs.items[j]);
@@ -769,19 +945,41 @@ static void target_load_file(const char *workspace_root, const char *relative,
     }
     for (size_t i = 0U; i < target->link_target_count; i++) {
         for (size_t j = 0U; j < target->link_targets[i].inputs.len; j++) {
+            const char *input = target->link_targets[i].inputs.items[j];
             bool found = false;
 
+            if (input[0] == '-')
+                continue;
             for (size_t k = 0U; k < target->compile_group_count; k++) {
-                if (strcmp(target->compile_groups[k].name,
-                           target->link_targets[i].inputs.items[j]) == 0) {
+                if (strcmp(target->compile_groups[k].name, input) == 0) {
+                    found = true;
+                    break;
+                }
+            }
+            for (size_t k = 0U; !found && k < target->archive_count; k++) {
+                if (strcmp(target->archives[k].name, input) == 0)
+                    found = true;
+            }
+            if (!found)
+                die_at(path, "link target '%s' references unknown input '%s'",
+                       target->link_targets[i].name, input);
+        }
+    }
+    for (size_t i = 0U; i < target->compile_group_count; i++) {
+        for (size_t j = 0U; j < target->compile_groups[i].needs.len; j++) {
+            bool found = false;
+
+            for (size_t k = 0U; k < target->link_target_count; k++) {
+                if (strcmp(target->link_targets[k].name,
+                           target->compile_groups[i].needs.items[j]) == 0) {
                     found = true;
                     break;
                 }
             }
             if (!found)
-                die_at(path, "link target '%s' references unknown compile group '%s'",
-                       target->link_targets[i].name,
-                       target->link_targets[i].inputs.items[j]);
+                die_at(path, "compile group '%s' needs unknown link target '%s'",
+                       target->compile_groups[i].name,
+                       target->compile_groups[i].needs.items[j]);
         }
     }
     if (toml_section_exists(&doc, "config")) {
