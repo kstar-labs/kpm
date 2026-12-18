@@ -389,22 +389,9 @@ test -f "$TMP/flow-ws/kpm.lock" || fail "flow sync did not write lock"
 test -f "$TMP/flow-ws/.kpm/vendor/libb/include/b.h" || fail "flow vendor missing"
 (cd "$TMP/flow-ws" && "$KPM" doctor) >/dev/null
 
-say "built-in build compiles and links without build commands"
+say "the target [build] prototype is rejected"
 rm -rf "$TMP/builtin-ws"
-mkdir -p "$TMP/builtin-ws/src" "$TMP/builtin-ws/targets"
-cat > "$TMP/builtin-ws/src/start.c" <<'EOF'
-#include "a.h"
-void _start(void)
-{
-    (void)LIBA;
-    for (;;)
-        __asm__ volatile("hlt");
-}
-EOF
-cat > "$TMP/builtin-ws/link.ld" <<'EOF'
-ENTRY(_start)
-SECTIONS { .text : { *(.text .text.*) } }
-EOF
+mkdir -p "$TMP/builtin-ws/targets"
 cat > "$TMP/builtin-ws/targets/builtin.toml" <<'EOF'
 [target]
 name = "builtin"
@@ -413,17 +400,13 @@ platform = "qemu-q35"
 boot = "multiboot1"
 
 [compile]
-cflags = ["-std=gnu11", "-O2", "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-pie", "-fno-stack-protector", "-mno-red-zone", "-mno-mmx", "-mno-sse", "-mno-sse2", "-mno-80387", "-nostdinc"]
-ldflags = ["-nostdlib", "-nostartfiles", "-nodefaultlibs", "-no-pie", "-Wl,-e,_start"]
+cflags = []
+ldflags = []
 
 [build]
 compiler = "cc"
 sources = ["src"]
-linker_script = "link.ld"
 output = "build/app.bin"
-
-[commands]
-run = ["sh", "-c", "test -s build/app.bin"]
 EOF
 cat > "$TMP/builtin-ws/kpm.toml" <<'EOF'
 [workspace]
@@ -435,10 +418,9 @@ targets = ["targets/builtin.toml"]
 name = "liba"
 source = "path:../pkgs/liba"
 EOF
-(cd "$TMP/builtin-ws" && "$KPM" sync) >/dev/null
-(cd "$TMP/builtin-ws" && "$KPM" build) > "$TMP/builtin-build.out"
-test -s "$TMP/builtin-ws/build/app.bin" || fail "built-in build did not produce output"
-(cd "$TMP/builtin-ws" && "$KPM" test-matrix) >/dev/null
+expect_fail "target with [build]" sh -c "cd '$TMP/builtin-ws' && '$KPM' sync"
+grep -q 'unsupported section \[build\]' "$TMP/out" || \
+    fail "target [build] wrong error"
 
 say "plan prints per-group compile flags and multiple link outputs"
 rm -rf "$TMP/plan-ws"

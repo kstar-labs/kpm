@@ -83,13 +83,6 @@ typedef struct {
     KpStrVec ldflags;
     KpStrVec build;
     KpStrVec run;
-    char *build_compiler;
-    char *build_objcopy;
-    char *build_linker_script;
-    char *build_output;
-    KpStrVec build_sources;
-    KpStrVec build_include;
-    bool has_build;
     char *toolchain_cc;
     char *toolchain_ar;
     char *toolchain_objcopy;

@@ -6,9 +6,9 @@ link requirements and package-owned compile sources remain future work.
 
 ## Context
 
-The old target-level `[build]` section was a hello-world prototype. It had one
-source list, one set of cflags/ldflags, one linker command and one output. Real
-kernel workspaces need:
+The old target-level `[build]` section was a hello-world prototype. It has now
+been removed from the code, target schema and documentation. Real kernel
+workspaces need:
 
 - different cflags per source group;
 - independent link steps and outputs (kernel, user ELF, link checks, smoke
@@ -18,10 +18,11 @@ kernel workspaces need:
 - ordered link inputs, static archives and whole-archive groups;
 - multiple outputs per platform target.
 
-`[build]` is frozen and is not the basis for the new model. The old
-`[commands]`/`[build]` path remains as a compatibility fallback for targets that
-do not have a build graph. The new graph is self-contained and does not inherit
-target `[compile]` flags.
+The target `[build]` prototype has been removed. The `[commands].build` external
+command remains as an explicit custom-build hook for targets that do not have a
+build graph. The new graph is self-contained and does not inherit target
+`[compile]` flags. The package `[build]` table below is a different mechanism
+(package build requirements), not the removed target builder.
 
 ## Terms
 
@@ -112,9 +113,9 @@ Rules:
   output.
 - Object paths are target-scoped: `build/obj/<target>/<group>/<source>.o`.
   Targets therefore do not overwrite each other's objects.
-- A target may have both old `[commands]`/`[build]` data and the new graph;
-  when the graph is present, `kpm plan` and `kpm build` use it. The old
-  `[commands]`/`[build]` path is the fallback for targets without a graph.
+- A target may have both `[commands]` data and the new graph; when the graph is
+  present, `kpm plan` and `kpm build` use it. `[commands].build` is the external
+  fallback for targets without a graph. A target `[build]` section is rejected.
 - Target config hashing includes compile profiles, compile groups, archives and
   link targets. The legacy `[compile]` flags are still hashed for old build
   compatibility, but the new plan does not use them.
@@ -260,5 +261,5 @@ more advanced rebuild semantics justify it.
    Done: it now generates a compile profile, compile group, link target and
    direct QEMU run argv.
 
-The old `[build]` prototype remains available for projects that still carry that
-target, but it is frozen and the new init template no longer uses it.
+The old target `[build]` prototype has been removed completely; it is no longer
+accepted by the target schema.

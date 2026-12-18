@@ -5,7 +5,6 @@
 #include "plan.h"
 #include "sha256.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -176,125 +175,6 @@ static bool ends_with(const char *text, const char *suffix)
            strcmp(text + text_len - suffix_len, suffix) == 0;
 }
 
-static bool is_build_source(const char *path)
-{
-    return ends_with(path, ".c") || ends_with(path, ".S") ||
-           ends_with(path, ".s");
-}
-
-static void collect_build_sources(const char *workspace_root,
-                                  const char *relative, KpStrVec *sources)
-{
-    char *full = kp_path_join(workspace_root, relative);
-    struct stat st;
-
-    if (stat(full, &st) != 0)
-        kp_die("cannot stat build source '%s': %s", full, strerror(errno));
-    if (S_ISREG(st.st_mode)) {
-        if (is_build_source(relative) &&
-            !kp_strvec_contains(sources, relative))
-            kp_strvec_push(sources, relative);
-    } else if (S_ISDIR(st.st_mode)) {
-        DIR *dir = opendir(full);
-        struct dirent *entry;
-
-        if (dir == NULL)
-            kp_die("cannot open source directory '%s': %s", full,
-                   strerror(errno));
-        while ((entry = readdir(dir)) != NULL) {
-            char *child;
-
-            if (strcmp(entry->d_name, ".") == 0 ||
-                strcmp(entry->d_name, "..") == 0 ||
-                entry->d_name[0] == '.' ||
-                strcmp(entry->d_name, "build") == 0)
-                continue;
-            child = kp_path_join(relative, entry->d_name);
-            collect_build_sources(workspace_root, child, sources);
-            free(child);
-        }
-        closedir(dir);
-    } else {
-        kp_die("build source '%s' is neither a file nor a directory", full);
-    }
-    free(full);
-}
-
-static char *build_object_path(const char *source)
-{
-    KpStr path;
-
-    kp_str_init(&path);
-    kp_str_puts(&path, "build/obj/");
-    kp_str_puts(&path, source);
-    kp_str_puts(&path, ".o");
-    return kp_str_take(&path);
-}
-
-static char *build_elf_path(const char *output)
-{
-    KpStr path;
-
-    kp_str_init(&path);
-    if (ends_with(output, ".bin")) {
-        kp_str_append(&path, output, strlen(output) - 4U);
-    } else {
-        kp_str_puts(&path, output);
-    }
-    kp_str_puts(&path, ".elf");
-    return kp_str_take(&path);
-}
-
-static void ensure_parent_directory(const char *path)
-{
-    char *dir = kp_dirname_owned(path);
-
-    if (kp_mkdir_p(dir) != 0)
-        kp_die("cannot create '%s': %s", dir, strerror(errno));
-    free(dir);
-}
-
-static void push_include_flag(KpStrVec *args, const char *path)
-{
-    KpStr flag;
-
-    kp_str_init(&flag);
-    kp_str_puts(&flag, "-I");
-    kp_str_puts(&flag, path);
-    kp_strvec_push_owned(args, kp_str_take(&flag));
-}
-
-static void collect_include_flags(const KpWorkspace *workspace,
-                                  const KpLock *lock,
-                                  const KpTarget *target, KpStrVec *args)
-{
-    for (size_t i = 0U; i < target->build_include.len; i++)
-        push_include_flag(args, target->build_include.items[i]);
-    for (size_t i = 0U; i < lock->package_count; i++) {
-        const KpLockPackage *package = &lock->packages[i];
-        char *package_dir = kp_path_join(workspace->vendor_abs,
-                                         package->name);
-
-        for (size_t j = 0U; j < package->include.len; j++) {
-            char *path = kp_path_join(package_dir, package->include.items[j]);
-
-            push_include_flag(args, path);
-            free(path);
-        }
-        free(package_dir);
-    }
-}
-
-static char **argv_from_vec(const KpStrVec *args)
-{
-    char **argv = kp_calloc(args->len + 1U, sizeof(*argv));
-
-    for (size_t i = 0U; i < args->len; i++)
-        argv[i] = args->items[i];
-    argv[args->len] = NULL;
-    return argv;
-}
-
 static void put_ld_quoted(KpStr *out, const char *value)
 {
     kp_str_putc(out, '"');
@@ -462,128 +342,12 @@ static void add_environment(const KpWorkspace *workspace, const KpLock *lock,
     }
 }
 
-/*
- * Frozen hello prototype. Do not add per-file/per-group flags here; the
- * planned model lives in docs/build-model.md and is implemented by kpm plan.
- */
-static int run_builtin_build(const KpWorkspace *workspace, const KpLock *lock,
-                             const KpTarget *target)
-{
-    KpStrVec sources;
-    KpStrVec objects;
-    KpStrVec include_args;
-    KpStrVec args;
-    char *elf = NULL;
-    char *prelude = NULL;
-    int rc = 1;
-
-    kp_strvec_init(&sources);
-    kp_strvec_init(&objects);
-    kp_strvec_init(&include_args);
-    kp_strvec_init(&args);
-    for (size_t i = 0U; i < target->build_sources.len; i++)
-        collect_build_sources(workspace->root, target->build_sources.items[i],
-                              &sources);
-    kp_strvec_sort(&sources);
-    if (sources.len == 0U)
-        kp_die("target '%s' has no build sources", target->name);
-    collect_include_flags(workspace, lock, target, &include_args);
-
-    for (size_t i = 0U; i < sources.len; i++) {
-        char *object = build_object_path(sources.items[i]);
-        char **argv;
-
-        ensure_parent_directory(object);
-        kp_strvec_free(&args);
-        kp_strvec_init(&args);
-        kp_strvec_push(&args, target->build_compiler);
-        for (size_t j = 0U; j < target->cflags.len; j++)
-            kp_strvec_push(&args, target->cflags.items[j]);
-        for (size_t j = 0U; j < include_args.len; j++)
-            kp_strvec_push(&args, include_args.items[j]);
-        kp_strvec_push(&args, "-c");
-        kp_strvec_push(&args, sources.items[i]);
-        kp_strvec_push(&args, "-o");
-        kp_strvec_push(&args, object);
-        argv = argv_from_vec(&args);
-        printf("kpm: compile %s\n", sources.items[i]);
-        rc = kp_run(workspace->root, argv, NULL, 0U, NULL);
-        free(argv);
-        if (rc != 0) {
-            free(object);
-            goto done;
-        }
-        kp_strvec_push_owned(&objects, object);
-    }
-
-    elf = build_elf_path(target->build_output);
-    ensure_parent_directory(elf);
-    ensure_parent_directory(target->build_output);
-    prelude = kp_write_linker_prelude(workspace, lock);
-    kp_strvec_free(&args);
-    kp_strvec_init(&args);
-    kp_strvec_push(&args, target->build_compiler);
-    if (prelude != NULL) {
-        KpStr flag;
-
-        kp_str_init(&flag);
-        kp_str_puts(&flag, "-Wl,-T,");
-        kp_str_puts(&flag, prelude);
-        kp_strvec_push_owned(&args, kp_str_take(&flag));
-    }
-    for (size_t i = 0U; i < target->ldflags.len; i++)
-        kp_strvec_push(&args, target->ldflags.items[i]);
-    if (target->build_linker_script != NULL) {
-        KpStr flag;
-
-        kp_str_init(&flag);
-        kp_str_puts(&flag, "-Wl,-T,");
-        kp_str_puts(&flag, target->build_linker_script);
-        kp_strvec_push_owned(&args, kp_str_take(&flag));
-    }
-    kp_strvec_push(&args, "-o");
-    kp_strvec_push(&args, elf);
-    for (size_t i = 0U; i < objects.len; i++)
-        kp_strvec_push(&args, objects.items[i]);
-    {
-        char **argv = argv_from_vec(&args);
-
-        printf("kpm: link %s\n", elf);
-        rc = kp_run(workspace->root, argv, NULL, 0U, NULL);
-        free(argv);
-        if (rc != 0)
-            goto done;
-    }
-    {
-        char *argv[] = {
-            target->build_objcopy, "-O", "binary", elf,
-            target->build_output, NULL
-        };
-
-        printf("kpm: objcopy %s\n", target->build_output);
-        rc = kp_run(workspace->root, argv, NULL, 0U, NULL);
-        if (rc != 0)
-            goto done;
-    }
-    rc = 0;
-
-done:
-    free(elf);
-    free(prelude);
-    kp_strvec_free(&args);
-    kp_strvec_free(&include_args);
-    kp_strvec_free(&objects);
-    kp_strvec_free(&sources);
-    return rc;
-}
-
 static int run_target_command(const KpWorkspace *workspace, const KpLock *lock,
                               const KpTarget *target, const KpStrVec *command);
 
 static bool target_has_build(const KpTarget *target)
 {
-    return kp_target_has_plan_graph(target) || target->build.len != 0U ||
-           target->has_build;
+    return kp_target_has_plan_graph(target) || target->build.len != 0U;
 }
 
 static int run_build_target(const KpWorkspace *workspace, const KpLock *lock,
@@ -593,10 +357,7 @@ static int run_build_target(const KpWorkspace *workspace, const KpLock *lock,
         return kp_plan_build_target(workspace, lock, target);
     if (target->build.len != 0U)
         return run_target_command(workspace, lock, target, &target->build);
-    if (target->has_build)
-        return run_builtin_build(workspace, lock, target);
-    kp_die("target '%s' has no build command or [build] section",
-           target->name);
+    kp_die("target '%s' has no build graph or [commands].build", target->name);
 }
 
 static int run_target_command(const KpWorkspace *workspace, const KpLock *lock,
@@ -628,7 +389,7 @@ int kp_cmd_build(const KpWorkspace *workspace, const char *target_name)
     kp_load_verified_lock(workspace, &lock);
     if (!target_has_build(target)) {
         kp_lock_free(&lock);
-        kp_die("target '%s' has no build command or [build] section",
+        kp_die("target '%s' has no build graph or [commands].build",
                target->name);
     }
     printf("kpm: build %s\n", target->name);

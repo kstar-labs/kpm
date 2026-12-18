@@ -1,13 +1,13 @@
 # kpm
 
-`kpm` 是一个面向 k* 内核库生态的**工作区、包管理器和轻量构建驱动**。它不尝试成为通用 C 包管理器，也不试图替代完整的 CMake/Make 构建系统。新的 build graph、`kpm plan`、内置增量执行器已经实现；旧的 `[build]` 内置构建保留为已冻结的兼容原型；权威设计见 [docs/build-model.md](docs/build-model.md)。它解决的是内核库生态里最难、最容易出错的那几件事：
+`kpm` 是一个面向 k* 内核库生态的**工作区、包管理器和轻量构建驱动**。它不尝试成为通用 C 包管理器，也不试图替代完整的 CMake/Make 构建系统。新的 build graph、`kpm plan`、内置增量执行器已经实现；权威设计见 [docs/build-model.md](docs/build-model.md)。它解决的是内核库生态里最难、最容易出错的那几件事：
 
 - 每个包有一个 manifest，描述版本、来源、生成方式、产物、架构/平台支持、许可证和对外契约版本；
 - workspace 描述包集合，以及一个或多个 target（架构、平台、启动协议、配置和验证命令）；
 - `kpm.lock` 固定源码 commit、版本、生成器版本、产物哈希、target 构建图哈希和 package build requirements；
 - `kpm sync` 按 lockfile 执行生成、校验哈希，并把产物放进隐藏的 `.kpm/vendor` 缓存目录；
 - `kpm plan` 根据新 build graph 打印每个源文件的编译命令和每个 link target 的链接命令，但不执行；
-- `kpm build` 优先使用新 build graph 的内置执行器（目标文件隔离、签名判断和 `-MMD` 依赖跟踪），没有 graph 时回退到 `[commands].build` / 冻结的 `[build]`；
+- `kpm build` 优先使用新 build graph 的内置执行器（目标文件隔离、签名判断和 `-MMD` 依赖跟踪），没有 graph 时回退到显式的 `[commands].build` 外部命令；
 - `kpm run` 执行 target 的 run argv；
 - `kpm test-matrix` 执行 target 的 run argv，不再强制需要 `run.sh`；
 - `kpm list` / `kpm explain` 从 workspace 配置的只读 registry 查询包目录；
@@ -34,7 +34,7 @@ kpm sync
 
 没有 Makefile，也没有 run.sh。hello 源码使用 `kb`；`init` 不自动添加包，下一步仍
 需要 `kpm add kb`。`add` 把包源写进 `kpm.toml`，`sync` 才克隆 source、生成
-artifact 和写入 lock，之后可以直接 `kpm build` / `kpm run`。hello 模板使用新的 build graph 和内置执行器，不再需要 Makefile、run.sh 或 `[build]` 原型。
+artifact 和写入 lock，之后可以直接 `kpm build` / `kpm run`。hello 模板使用新的 build graph 和内置执行器，不再需要 Makefile 或 run.sh。
 
 ## 最短使用路径
 
@@ -65,7 +65,7 @@ kpm sync --update
 - 带发布、认证和多版本的远程 registry 服务；当前只实现只读静态 index（见 [docs/registry.md](docs/registry.md)）；
 - 多版本依赖求解器（一个 workspace 中同一个包只解析一个版本）；
 - `sync` 自动解析/拉取未在 workspace 中列出的依赖；`kpm add` 会按 registry 把依赖写入 workspace，但 `sync` 本身不自动补包；
-- 完整 CMake/Make 级通用 C/C++ 构建系统；当前有显式 build graph、plan 和串行增量执行器，旧 `[build]` 只是冻结原型；
+- 完整 CMake/Make 级通用 C/C++ 构建系统；当前有显式 build graph、plan 和串行增量执行器；
 - 二进制包发布；
 - 面向所有架构/平台的链接脚本、启动协议和 QEMU 参数自动生成；`init` 只提供最小 x86_64 hello 模板。
 
@@ -75,7 +75,7 @@ kpm sync --update
 
 ## 构建
 
-构建 `kpm` 自身要求 C11 编译器、GNU make、`git`；`kpm list` / `kpm explain` 还需要 `curl`。项目编译需要一个 C 编译器、`ar` 和 `objcopy`：新 build graph 通过 `[toolchain].cc` / `.ar` / `.objcopy` 指定，旧 `[build]` 使用 `compiler` / `objcopy`。`kpm plan` 只打印命令，不调用编译器；`kpm build` 使用内置增量执行器。当前不引入外部 `ninja`；Ninja 源码 vendoring 保留为后续可选后端，见 ADR。
+构建 `kpm` 自身要求 C11 编译器、GNU make、`git`；`kpm list` / `kpm explain` 还需要 `curl`。项目编译需要一个 C 编译器、`ar` 和 `objcopy`：新 build graph 通过 `[toolchain].cc` / `.ar` / `.objcopy` 指定。`kpm plan` 只打印命令，不调用编译器；`kpm build` 使用内置增量执行器。当前不引入外部 `ninja`；Ninja 源码 vendoring 保留为后续可选后端，见 ADR。
 
 ```sh
 make                 # 生成 build/kpm
@@ -217,11 +217,11 @@ to = "include/ks.h"
 - `repository`：源仓库地址，用于记录和审计；
 - `include`：stage 后需要暴露的包含目录列表，必须是安全相对路径，不能为空。
 
-`[build]`（可选，单表）
+`[build]`（可选，单表；这是 package build requirements，不是已删除的 target `[build]` builder）
 
 - 一个包最多只能有一个 `[build]` 表；`[[build]]`、build variants 和按 target 选择包编译方式都会被拒绝；
 - `cflags`：包的公开编译要求；只对依赖闭包包含该包的 compile group 生效；
-- 阶段 1 不包含 package link requirements 和 package-owned compile source；这些字段后续仍只能挂在同一个 `[build]` 描述下。
+- 当前不包含 package link requirements 和 package-owned compile source；这些字段后续仍只能挂在同一个 `[build]` 描述下。
 
 `[generate]`（可选）
 
@@ -328,7 +328,7 @@ source = "path:../../ks-lab"
 `targets/*.toml` 描述一个平台 target，并可以包含两套构建入口：
 
 - 新的 build graph：`[[compile_group]]` + `[[link_target]]`，由 `kpm plan` 读取；
-- 旧的 `[commands]` / `[build]` 原型：只有在 target 没有新 build graph 时，才由 `kpm build` 回退读取。其中 `[build]` 已冻结，不再增加功能。
+- 旧的 `[commands].build` 外部命令入口：只有在 target 没有新 build graph 时，才由 `kpm build` 回退读取。旧 target `[build]` 段已经删除，不再是合法配置。
 
 新模型的权威字段、标志优先级、lock 语义和迁移步骤见
 [docs/build-model.md](docs/build-model.md)。
@@ -391,35 +391,24 @@ format = "binary"
 - target 配置哈希包含 compile profiles、compile groups、archives 和 link targets；旧 `[compile]` 仍因兼容旧构建而参与哈希。修改 task graph 后需要 `kpm sync --update`。
 - 新 build graph 支持 `kpm plan` 和串行增量执行器；package link requirements 和 package-owned compile source 尚未实现。
 
-### 旧构建入口（冻结原型）
+### 外部命令入口
 
-旧 target 可以继续用 `[commands]` 或 `[build]`：
+target 仍可以显式提供外部构建命令：
 
 ```toml
 [compile]
 cflags = [...]
 ldflags = []
 
-[build]
-compiler = "cc"
-objcopy = "objcopy"
-sources = ["src"]
-linker_script = "linker/hello.ld"
-output = "build/hello.bin"
-
 [commands]
-run = ["qemu-system-x86_64", "-machine", "q35", "-kernel", "build/hello.bin"]
+build = ["make"]
+run = ["qemu-system-x86_64", "-machine", "q35", "-kernel", "build/kernel.bin"]
 ```
 
-- `[build]` 是 `kpm init` hello 使用的旧原型，已冻结，不再增加 per-file 或 per-group 字段；
-  它的所有源文件共用一套 flags、所有 package include 和一条链接命令。
-- 旧 `[build]` 支持 `compiler`/`objcopy`、`sources`、`include`、`linker_script`、
-  `output`；`sources` 支持目录递归扫描 `.c`/`.S`/`.s`；`output` 缺省为
-  `build/<target>.bin`，并生成同名 `.elf`。
-- `[commands].build` 存在时覆盖 `[build]`；`[commands].run` 是 `kpm run` 的 argv。
-- 旧字段沿用既有规则：`[compile]` 进入 target 配置哈希，`[commands]` / `[build]`
-  不进入；新 build graph 的 profiles / groups / archives / link targets 也会进入 target 配置哈希。
-  新 build graph 不读取旧 `[compile]` 的 flags。
+- `[commands].build` 是外部命令，不是内置 builder；只有 target 没有新 build graph 时才使用。
+- `[commands].run` 是 `kpm run` 的 argv。
+- `[compile]` 的 flags 进入 target 配置哈希，并作为 `KPM_CFLAGS` / `KPM_LDFLAGS` 传给外部命令；新 build graph 不读取它们。
+- 旧 `[build]` target 段（`compiler`/`sources`/`output` 等）已从代码和 schema 中删除。
 
 ### 命令环境变量
 
@@ -584,8 +573,7 @@ link prelude（若存在 `.ld` artifact）。
 
 1. target 有 `[[compile_group]]` / `[[link_target]]` 时，用内置增量执行器执行 build graph；
 2. 否则 target 有 `[commands].build` 时，执行该外部 argv；
-3. 否则 target 有已冻结的 `[build]` 原型时，执行它的扫描/编译/链接流程；
-4. 都没有则明确报错。
+3. 都没有则明确报错。
 
 新执行器按依赖顺序执行 compile/archive/link/objcopy。每个输出旁边写入 `.kpm-cmd` 签名；只有输出不存在、命令/直接输入变化、或 `-MMD`/`-MD` 依赖文件中的头文件更新时才重建。它创建对象目录、删除旧输出后重建，串行执行，不经过 shell，不调用外部 `ninja`。`kpm build` 仍然**不会自动执行 `sync`/`sync --update`**。
 
@@ -597,7 +585,7 @@ link prelude（若存在 `.ld` artifact）。
 
 按 workspace 中 target 的顺序，对每个 target 依次：
 
-1. 调用 build（build graph 执行器、外部命令或冻结的 `[build]`）；
+1. 调用 build（build graph 执行器或 `[commands].build` 外部命令）；
 2. build 成功后调用 run 命令。
 
 一个 target 失败不会阻止后续 target 的构建；最后汇总失败数并返回非零。这是运行 QEMU 回归矩阵的入口，QEMU 参数、超时和退出码检查仍由 target 的 run argv 负责。
@@ -676,7 +664,7 @@ workspace kt-demo
 - `list` / `explain` 从 `file://` registry 读取索引，并报告未知包；
 - `init` 创建 kb hello 模板（含新 build graph、源码和 linker script，不含 Makefile/run.sh）；
   `add` 解析 registry 依赖或显式 source；
-- 内置 `[build]` 完成源码编译、链接和 objcopy，`run` 直接执行 argv；
+- 旧 target `[build]` 段被拒绝；`[commands].build` 仍可作为显式外部命令；
 - `plan` 为每个 compile group 输出独立 flags，应用 package `build.cflags`，并为一个 target
   输出多个 link target、archive、link item 和依赖顺序；它不创建 build 输出；
 - target 的 compile/link graph 改变后，`plan` 需要先 `kpm sync --update`；
@@ -695,16 +683,15 @@ workspace kt-demo
 3. 所有 workspace package 需要支持所有 target；没有 target 级 package 过滤。
 4. 生成器按 workspace 中的 package 顺序执行；生成器之间不能互相依赖未 staged 的包产物。
 5. artifact 只支持单个普通文件；不支持目录递归复制。
-6. 旧 target 只支持一个 build 入口（外部命令或内置 `[build]`）和一个 run argv；新 graph 可含多个 link target。
+6. 旧 target 只支持一个 `[commands].build` 外部命令入口和一个 run argv；新 graph 可含多个 link target。
 7. 本地 path source 必须是 Git 工作树；不支持无版本控制的目录。
 8. 脏源码只能通过 `--allow-dirty` 显式记录，且不具可复现性。
 9. `doctor` 不重跑生成器，不 fetch Git source，也不校验最终内核镜像。
 10. registry 只支持只读静态 index 和服务端 Git 镜像；没有发布/认证、多版本求解、直接安装预生成产物和本地 registry 缓存。
-11. 旧内置构建每次重新编译全部源码；没有增量构建、每文件 flags、build cache 或通用 build.rs。
-12. 新 build graph 执行器是串行的，尚未并行化；也没有类似 Ninja 的高级调度能力。
-13. 新 build graph 尚无 package link requirements 或 package-owned compile source。
-14. 新 build graph 没有 per-file 覆盖；不同 flags 的源文件需要拆成不同 compile group。
-15. 当前选择 KPM 原生增量执行器，不引入外部 `ninja`；Ninja 源码 vendoring 保留为后续可选后端，工具链路径不进入 lock。
+11. 新 build graph 执行器是串行的，尚未并行化；也没有类似 Ninja 的高级调度能力。
+12. 新 build graph 尚无 package link requirements 或 package-owned compile source。
+13. 新 build graph 没有 per-file 覆盖；不同 flags 的源文件需要拆成不同 compile group。
+14. 当前选择 KPM 原生增量执行器，不引入外部 `ninja`；Ninja 源码 vendoring 保留为后续可选后端，工具链路径不进入 lock。
 
 ## 与现有 k* 仓库的关系
 
@@ -715,9 +702,8 @@ kpm 本身不硬编码包名或目录布局；当前已经按下面的方式接�
   `kpackage.toml` 都声明依赖它；
 - `kt-demo` 根目录有 `kpm.toml`，`targets/x86_64-qemu-q35-multiboot1.toml`
   是当前 target；`kpm.lock` 提交入库，`.kpm/vendor/` 由 `kpm sync` 生成且不入库；
-- `kt-demo/Makefile` 从 `.kpm/vendor` 取 ktypes 和三个库单头，并通过
-  `KPM_CFLAGS` / `KPM_LDFLAGS` 接收 target 的编译和链接 flags；直接 `make`
-  时使用 Makefile 中的回退 flags；
+- `kt-demo/Makefile` 保留直接 `make` 入口；不经过 kpm 时使用 Makefile 内的回退
+  flags，`kpm build` 则使用 target 中的新 build graph；
 - `kt-demo/run.sh` 默认先尝试 KVM，KVM 初始化失败时回退 TCG，供
   `kpm test-matrix` 在不同的本机/CI 环境里执行。
 
