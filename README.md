@@ -1,0 +1,545 @@
+# kpm
+
+`kpm` 是一个面向 k* 内核库生态的**工作区与包管理器**。它不尝试成为通用 C 包管理器，也不接管内核最终的编译和链接；它解决的是内核库生态里最难、最容易出错的那几件事：
+
+- 每个包有一个 manifest，描述版本、来源、生成方式、产物、架构/平台支持、许可证和对外契约版本；
+- workspace 描述包集合，以及一个或多个 target（架构、平台、启动协议、配置和验证命令）；
+- `kpm.lock` 固定源码 commit、版本、生成器版本、产物哈希、target 配置哈希和编译 flags；
+- `kpm sync` 按 lockfile 执行生成、校验哈希，并把产物放进统一的 vendor 目录；
+- `kpm build`、`kpm run`、`kpm test-matrix` 调用 target 自己定义的构建脚本和 QEMU 运行脚本。
+
+当前版本 **0.1.0**，对应第一阶段 MVP。它已经可以用一个 workspace 管理多个 Git 仓库中的包，并重复生成、校验和分发它们的产物。
+
+## 最短使用路径
+
+```sh
+cd /path/to/workspace
+kpm sync                 # 首次生成 kpm.lock 和 vendor/kpm
+kpm doctor               # 检查 lock、target 配置和 vendor
+kpm build                # 构建默认 target
+kpm test-matrix          # 遍历所有 target，依次 build + run
+```
+
+升级一个 Git source 或修改 target 配置后：
+
+```sh
+kpm sync --update
+```
+
+如果只是本地修改后要继续验证，可以先用 `kpm sync --update --allow-dirty`，但要把 lock 中的 `source_dirty` 警告当作临时状态。
+
+## 明确不做的事
+
+第一阶段**不**实现：
+
+- 类似 crates.io 的远程 registry；
+- 多版本依赖求解器（一个 workspace 中同一个包只解析一个版本）；
+- 自动拉取未在 workspace 中列出的传递依赖；
+- 通用 C/C++ 构建系统或编译器封装；
+- 二进制包发布；
+- 内核自身的链接脚本、启动协议和 QEMU 参数生成。
+
+这些功能只有在前述语义稳定、并且确实出现多个消费者之后再考虑。
+
+---
+
+## 构建
+
+要求：C11 编译器、GNU make、`git`。`kpm` 本身是 host 端工具，不需要内核交叉编译器。
+
+```sh
+make                 # 生成 build/kpm
+make test            # 构建并运行集成测试
+make install         # 默认安装 kpm 和 bash 补全到 /usr/local
+make install PREFIX=$HOME/.local
+make clean
+```
+
+`make install` 安装两个文件：
+
+- `$(PREFIX)/bin/kpm`
+- `$(PREFIX)/share/bash-completion/completions/kpm`
+
+所有 C 文件使用 `-std=c11 -Wall -Wextra -Wpedantic -Werror` 编译；不依赖 libc 之外的第三方库，也不使用网络。
+
+## Bash 补全
+
+这里的 Tab 补全由交互式 shell 完成，不是 `kpm` 自己读取键盘。当前系统使用
+Bash，流程是：
+
+1. Bash 的 Readline 读取终端输入，把 Tab 交给可编程补全；
+2. bash-completion 的 completion loader 根据命令名 `kpm` 在
+   `~/.local/share/bash-completion/completions/` 或系统目录寻找补全文件；
+3. `completion/kpm.bash` 用 `complete -F _kpm_completion kpm` 注册补全函数；
+4. 按 Tab 时 Bash 调用 `_kpm_completion`，它读取 `COMP_WORDS` / `COMP_CWORD`，
+   把候选写入 `COMPREPLY`，Readline 负责列出或插入候选；
+5. 命令名和选项候选在补全脚本内；`build`/`run` 的 `--target` 值通过
+   `kpm __targets` 动态读取当前 workspace（包括前面 `-C` 指定的 workspace）。
+
+安装后，`~/.bashrc` 已经加载 bash-completion 的环境会按需自动读取该文件；
+当前已打开的 shell 可以立即执行：
+
+```sh
+source "$HOME/.local/share/bash-completion/completions/kpm"
+```
+
+可补全的例子：
+
+- `kpm <TAB>`：`sync`、`build`、`run`、`test-matrix`、`tree`、`doctor` 等命令；
+- `kpm sync --<TAB>`：`--update`、`--allow-dirty`；
+- `kpm build --target <TAB>` / `kpm run --target <TAB>`：workspace 中的 target 名；
+- `kpm build --target=<TAB>`：同样列出 target，并保留 `--target=` 前缀；
+- `kpm -C <TAB>`：目录补全。
+
+如果 `kpm` 不在 `PATH` 中，target 名补全无法调用辅助命令；设置
+`KPM_COMPLETION_BIN=/path/to/kpm` 即可。当前只提供 Bash 补全。
+
+## 工作区布局
+
+一个 workspace 通常是一个内核工程根目录：
+
+```text
+workspace/
+├── kpm.toml
+├── kpm.lock                  # kpm sync 生成
+├── .kpm/                     # 缓存和暂存区，应加入 .gitignore
+├── targets/
+│   ├── x86_64-qemu-q35.toml
+│   └── aarch64-qemu-virt.toml
+├── vendor/
+│   └── kpm/                  # kpm 管理的 vendor 目录
+├── Makefile
+├── run.sh
+└── ...
+```
+
+workdir 中的 `kpm.toml` 可以位于任意父目录，命令会自动向上查找。也可以用 `kpm -C DIR ...` 指定起点。
+
+---
+
+## 包 manifest：`kpackage.toml`
+
+每个包仓库的根目录放一个 `kpackage.toml`。以 `kt` 为例：
+
+```toml
+[package]
+name = "kt"
+version = "0.1.0"
+license = "MIT"
+contract = "kt-host-1"
+repository = "https://github.com/pengzechen/task-lab"
+include = ["include"]
+
+[generate]
+argv = ["make", "single-header"]
+version = "0.1.0"
+
+[support]
+arch = ["any"]
+platform = ["any"]
+boot = ["any"]
+
+[[artifact]]
+from = "build/single-header/kt.h"
+to = "include/kt.h"
+```
+
+对应的 `km` 和 `ks` 只需改 `name/version/contract/artifact`：
+
+```toml
+# km
+version = "0.3.0"
+contract = "km-host-1"
+repository = "https://github.com/pengzechen/mem-lab"
+
+[generate]
+argv = ["make", "single-header"]
+version = "0.3.0"
+
+[[artifact]]
+from = "build/single-header/km.h"
+to = "include/km.h"
+```
+
+```toml
+# ks
+version = "0.3.0"
+contract = "ks-host-1"
+repository = "https://github.com/pengzechen/ks-lab"
+
+[generate]
+argv = ["make", "single-header"]
+version = "0.3.0"
+
+[[artifact]]
+from = "dist/ks.h"
+to = "include/ks.h"
+```
+
+### 字段说明
+
+`[package]`
+
+- `name`：包名，唯一，用于 vendor 子目录和依赖引用；
+- `version`：必须是 `MAJOR.MINOR.PATCH`；
+- `license`：许可证名称，如 `MIT`；
+- `contract`：对外接口契约版本，例如 `kt-host-1`。它和包版本分开，host-op 增删时应当修改契约号；
+- `repository`：源仓库地址，用于记录和审计；
+- `include`：stage 后需要暴露的包含目录列表，必须是安全相对路径，不能为空。
+
+`[generate]`（可选）
+
+- `argv`：生成命令 argv，从包源码根目录执行，**不使用 shell 解析**；
+- `version`：生成器版本，必须显式声明。生成器的源码本身同时由 lockfile 的源码 commit 固定。
+
+`[support]`
+
+- `arch`、`platform`：包支持的架构和平台，必填，可包含 `"any"`；
+- `boot`：可选，支持列表，缺省表示不限制；
+- 当前规则是**每个 workspace package 都必须支持 workspace 中的所有 target**。
+
+`[[artifact]]`
+
+- `from`：相对包源码根目录的生成物路径；
+- `to`：相对该包 vendor 目录的目标路径；
+- 第一阶段只支持单个普通文件，不支持目录复制。一个包可以声明多个 artifact。
+- 声明了生成器的包，生成器预期会产出其全部 artifact。
+
+`[[dependency]]`（可选）
+
+```toml
+[[dependency]]
+name = "kt"
+version = "^0.1"
+```
+
+当前支持的版本约束：
+
+- `*`；
+- 精确版本，如 `0.1.0`；
+- caret，如 `^0.1.0`、`^0.1`；
+- tilde，如 `~0.1.0`。
+
+所有依赖必须显式列在 workspace 的 `[[package]]` 中。第一阶段不做传递依赖自动解析；依赖信息用于版本约束校验和 `kpm tree`。
+
+---
+
+## 工作区 manifest：`kpm.toml`
+
+```toml
+[workspace]
+name = "kt-demo"
+default_target = "x86_64-qemu-q35-multiboot1"
+targets = [
+  "targets/x86_64-qemu-q35-multiboot1.toml",
+]
+vendor = "vendor/kpm"
+
+[[package]]
+name = "kt"
+source = "path:../../task-lab"
+
+[[package]]
+name = "km"
+source = "path:../../mem-lab"
+
+[[package]]
+name = "ks"
+source = "path:../../ks-lab"
+```
+
+`source` 支持两种形式：
+
+- `path:relative/or/absolute/path`：本地 checkout。该目录必须是 Git 工作树，`kpm` 会记录其 `HEAD`。
+- `git:https://host/repo.git` 或 `git:https://host/repo.git#ref`：Git 仓库。workspace 会在 `.kpm/sources/<name>` 中缓存一份，并按 lockfile 的 commit 检出。`#ref` 只在首次同步和 `--update` 时用于选择初始版本。
+
+`vendor` 缺省为 `vendor/kpm`。这个目录由 `kpm` 整体管理，**同步时会整体替换**；不要在手工放入未由 manifest 管理的文件。生成物布局是：
+
+```text
+vendor/kpm/<package>/<artifact.to>
+```
+
+比如：
+
+```text
+vendor/kpm/kt/include/kt.h
+vendor/kpm/km/include/km.h
+vendor/kpm/ks/include/ks.h
+```
+
+### 本地 source 的脏状态
+
+默认行为是严格保证可复现：
+
+- 首次创建 lock 或 `--update` 时，如果本地 source 有未提交修改，`sync` 失败；
+- 如果 lock 是基于干净源码创建的，后续 `sync` 发现工作树变脏也会失败；
+- 确实要在开发中锁定一个脏源码树，可以使用 `kpm sync --update --allow-dirty`。lockfile 会记录 `source_dirty = true`，`kpm doctor` 会持续告警。这样的 lock 不能脱离当前工作树重建，不应作为发布锁。
+
+生成器输出如果需要写入包仓库，应该被包仓库的 `.gitignore` 忽略，否则会被本地脏检查发现。
+
+---
+
+## Target 描述
+
+`targets/*.toml` 描述一个具体构建目标：
+
+```toml
+[target]
+name = "x86_64-qemu-q35-multiboot1"
+arch = "x86_64"
+platform = "qemu-q35"
+boot = "multiboot1"
+
+[config]
+SMP = "4"
+
+[compile]
+cflags = ["-ffreestanding", "-mno-red-zone", "-mno-sse"]
+ldflags = []
+
+[commands]
+build = ["make"]
+run = ["sh", "run.sh"]
+```
+
+- `name/arch/platform/boot` 必填；
+- `[config]` 是字符串键值表。键必须是合法环境变量名且不能以 `KPM_` 开头，值会导出给 `build`/`run` 命令；
+- `[compile]` 的 `cflags` 和 `ldflags` 会记录进 lockfile 并计算到 target 配置哈希中，同时以环境变量导出；
+- `[commands]` 定义单个 build argv 和单个 run argv。命令工作目录是 workspace 根目录，**不经过 shell**；需要 shell 时显式写 `["sh", "-c", "..."]`。
+- target 配置哈希覆盖 `name/arch/platform/boot`、`[config]` 和 `[compile]`，不覆盖 `[commands]`。修改 target 配置后必须执行 `kpm sync --update`；只修改命令不需要重新锁定。
+
+`[commands]` 设为空数组或缺少字段不会在 `sync` 时报错，但 `build`/`run`/`test-matrix` 会明确报错。
+
+### 命令环境变量
+
+构建和运行命令会额外得到：
+
+| 变量 | 值 |
+|---|---|
+| `KPM_TARGET` | target 名字 |
+| `KPM_TARGET_ARCH` | 架构 |
+| `KPM_TARGET_PLATFORM` | 平台 |
+| `KPM_TARGET_BOOT` | 启动协议 |
+| `KPM_TARGET_FILE` | target 描述文件的绝对路径 |
+| `KPM_CONFIG_HASH` | target 配置哈希 |
+| `KPM_WORKSPACE` | workspace 根目录 |
+| `KPM_LOCK` | lockfile 路径 |
+| `KPM_VENDOR` | vendor 根目录 |
+| `KPM_CFLAGS` | 空格拼接的 cflags |
+| `KPM_LDFLAGS` | 空格拼接的 ldflags |
+| `KPM_INCLUDE_DIRS` | 所有已锁定包的 include 目录，冒号分隔 |
+
+一个接入后的内核 Makefile 可以使用 `$(KPM_INCLUDE_DIRS)`（注意 Make 里应把冒号列表转换成 `-I` 参数）或显式写 vendor 路径。当前 kt-demo 已接入 kpm：Makefile 使用 `KPM_CFLAGS` / `KPM_LDFLAGS`，并显式引用 `vendor/kpm`；kpm 不强制接管最终链接。
+
+---
+
+## Lockfile：`kpm.lock`
+
+`kpm sync` 生成并维护 `kpm.lock`。一个典型文件包含：
+
+```toml
+lock_version = 1
+kpm_version = "0.1.0"
+hash_algorithm = "sha256"
+workspace = "kt-demo"
+default_target = "x86_64-qemu-q35-multiboot1"
+vendor = "vendor/kpm"
+
+[[target]]
+name = "x86_64-qemu-q35-multiboot1"
+arch = "x86_64"
+platform = "qemu-q35"
+boot = "multiboot1"
+config_hash = "…64 hex…"
+cflags = ["-ffreestanding", "-mno-red-zone", "-mno-sse"]
+ldflags = []
+
+[[package]]
+name = "kt"
+version = "0.1.0"
+license = "MIT"
+contract = "kt-host-1"
+repository = "https://github.com/pengzechen/task-lab"
+source = "path:../../task-lab"
+source_commit = "96895b74…"
+source_dirty = false
+generator = ["make", "single-header"]
+generator_version = "0.1.0"
+include = ["include"]
+manifest_hash = "…64 hex…"
+
+[[artifact]]
+package = "kt"
+path = "include/kt.h"
+sha256 = "…64 hex…"
+size = 208952
+
+[[dependency]]
+package = "some-adapter"
+name = "kt"
+constraint = "^0.1"
+resolved = "0.1.0"
+```
+
+锁定内容：
+
+- package 版本、许可证、契约版本、repository；
+- workspace source 与 `source_commit`（本地路径记录当前 Git HEAD，Git source 记录检出的 commit）；
+- `source_dirty`（是否允许了脏源码锁定）；
+- 生成器 argv 和 `generator_version`；
+- include 目录；
+- 每个 artifact 的 SHA-256 和大小；
+- 每个 target 的配置哈希、cflags 和 ldflags；
+- 依赖约束和解析到的版本。
+
+`manifest_hash` 是 `kpackage.toml` 文件本身的 SHA-256，用于快速判断 manifest 是否被修改。它不是替代语义校验，但可以在 `sync` 时尽早发现不一致。
+
+---
+
+## 命令
+
+### `kpm sync [--update] [--allow-dirty]`
+
+没有 `kpm.lock` 时，解析当前 source，执行生成器，写入 lockfile 和 vendor。
+
+lock 已存在时，不更新：
+
+1. 校验 workspace、target、package 集合与 lock 一致；
+2. Git source 检出 lock 中的 commit；本地 source 检查当前 HEAD 是否匹配；
+3. 检查 package manifest 的 `manifest_hash` 和元数据；
+4. 在**不更新 lock、不更新 Git commit** 的前提下重新执行生成器；
+5. 校验生成结果与 lock 中每个 artifact 的哈希和大小；
+6. 重新安装 vendor 目录。
+
+因此 `sync` 也是“锁文件仍然正确”的验证动作。如果生成器、源码或 target 配置改变了，应使用：
+
+```sh
+kpm sync --update
+```
+
+`--update` 会重新解析当前源码 HEAD、重新生成并改写 lockfile；对于 `git:` source，会重新克隆 source cache 以取得当前默认分支或 `#ref` 的最新内容。对于本地路径 source，则使用当前 Git HEAD。
+
+`--allow-dirty` 只在创建或更新 lock 时生效，用于记录本地脏源码；不会让一个已有 clean lock 自动接受源码改动。
+
+### `kpm build [--target NAME]`
+
+加载并校验 lock、target 配置和 vendor artifact，然后执行 target 的 `build` 命令。默认使用 workspace 的 `default_target`。
+
+关键语义：
+
+- **不会自动执行 `sync`**；
+- **不会自动执行 `sync --update`**；
+- target 命令由 target 文件自己定义。
+
+### `kpm run [--target NAME]`
+
+和 `build` 一样先校验 lock 和 vendor，然后只执行 target 的 `run` 命令。**不会隐式 build**。完整验证应使用 `kpm test-matrix` 或显式运行 `kpm build`。
+
+### `kpm test-matrix`
+
+按 workspace 中 target 的顺序，对每个 target 依次：
+
+1. 调用 build 命令；
+2. build 成功后调用 run 命令。
+
+一个 target 失败不会阻止后续 target 的构建；最后汇总失败数并返回非零。这是运行 QEMU 回归矩阵的入口，QEMU 参数、超时和退出码检查仍由 target 的 run 脚本负责。
+
+### `kpm tree`
+
+从 `kpm.lock` 打印包的依赖树，例如：
+
+```text
+workspace kt-demo
+`-- kb_kt 0.1.0 [kb-kt-1]
+    `-- kt 0.1.0 [kt-host-1]
+```
+
+它读取的是 lock 中的依赖关系，不读取源码，也不会联网。
+
+### `kpm doctor`
+
+检查：
+
+- workspace 元数据是否与 lock 一致；
+- target 集合、架构/平台/启动协议、config hash、cflags/ldflags 是否与 lock 一致；
+- workspace package 集合和 source 字段是否与 lock 一致；
+- vendor 中每个 artifact 是否存在，SHA-256 与大小是否一致；
+- package 声明的 include 目录是否存在于 vendor；
+- 依赖引用、版本约束、resolved 版本、自环和循环依赖；
+- lock 中记录的 dirty source 警告。
+
+它**不会**：
+
+- 重新运行生成器（那是 `sync` 的职责）；
+- 自动 fetch 或 clone Git source；
+- 检查编译器版本或最终构建产物。
+
+这些边界是第一阶段刻意保留的：`doctor` 是快速一致性检查，`sync` 是可能触发源操作和生成操作的“同步”命令。
+
+---
+
+## TOML 子集
+
+避免引入外部解析库，`kpm` 自带一个小型 TOML 子集解析器，支持：
+
+- `[section]` / `[[array-of-tables]]`；
+- 字符串（双引号和单引号）、布尔值和整数；
+- 数组，允许换行和注释；
+- `#` 行注释。
+
+不支持：inline table、dotted key、多行字符串、日期/时间、quoted key。生成的 manifest 和 lockfile 都只使用到支持的子集。
+
+`kpackage.toml`、`kpm.toml` 和 target 文件对已知 section/key 做严格校验：拼错字段名或使用未支持的 section 会直接报错，不会被静默忽略。target 的 `[config]` 是例外，它允许任意合法环境变量名作为键。
+
+---
+
+## 当前已验证的使用方式
+
+`make test` 使用临时 Git 仓库和本地 `git:` 源完成以下回归：
+
+- 首次 `sync` 创建 lock、vendor 和依赖树；
+- `doctor` 发现 vendor artifact 被篡改；
+- `doctor` / `sync` 发现 target 配置变化；
+- Git 提交变化在未执行 `--update` 时被 `sync` 拒绝；
+- 脏源码被默认拒绝，`--allow-dirty` 记录警告；
+- `tree` 展示包依赖关系；
+- `build`/`run` 只构建、运行指定 target；
+- `test-matrix` 遍历多个 target；
+- `git:` source 被克隆到 `.kpm/sources` 并按锁定 commit 使用；
+- Bash 补全能列出命令、选项和 workspace target（包括通过 `-C` 指定 workspace）。
+
+测试不访问网络，全部使用本机 `git`。
+
+## 当前限制
+
+1. 一个 workspace 中每个 package 只能有一个版本；没有多版本求解器。
+2. 所有依赖必须列在 workspace 中；不做传递依赖自动解析。
+3. 所有 workspace package 需要支持所有 target；没有 target 级 package 过滤。
+4. 生成器按 workspace 中的 package 顺序执行；生成器之间不能互相依赖未 staged 的包产物。
+5. artifact 只支持单个普通文件；不支持目录递归复制。
+6. target 只支持一个 build argv 和一个 run argv。
+7. 本地 path source 必须是 Git 工作树；不支持无版本控制的目录。
+8. 脏源码只能通过 `--allow-dirty` 显式记录，且不具可复现性。
+9. `doctor` 不重跑生成器，不 fetch Git source，也不校验最终内核镜像。
+10. 没有远端 registry、下载认证、签名和二进制包缓存。
+
+## 与现有 k* 仓库的关系
+
+kpm 本身不硬编码包名或目录布局；当前已经按下面的方式接入了 k* 生态：
+
+- `task-lab`、`mem-lab`、`ks-lab` 的仓库根目录各有 `kpackage.toml`，声明包版本、
+  契约、生成器和 artifact；
+- `kt-demo` 根目录有 `kpm.toml`，`targets/x86_64-qemu-q35-multiboot1.toml`
+  是当前 target，`kpm.lock` 和 `vendor/kpm/` 由 `kpm sync` 生成；
+- `kt-demo/Makefile` 从 `vendor/kpm` 取三个单头，并通过 `KPM_CFLAGS` /
+  `KPM_LDFLAGS` 接收 target 的编译和链接 flags；直接 `make` 时使用 Makefile
+  中的回退 flags；
+- `kt-demo/run.sh` 默认先尝试 KVM，KVM 初始化失败时回退 TCG，供
+  `kpm test-matrix` 在不同的本机/CI 环境里执行。
+
+后续接入 `kb` 等包时，只需要在包仓库增加 `kpackage.toml`，在 workspace 的
+`[[package]]` 中登记 source，并在 target 中配置依赖的构建/运行命令；如果
+同一个包需要按架构提供不同文件集，先拆成不同 package（如 `kb-x86_64`、
+`kb-aarch64`）或等待后续版本的 per-target artifact 支持。
+
+需要后续接入时，`kpm` 本身不需要知道 kt/km/ks/kb 的具体名称或目录布局；它完全由 manifest、target 和 workspace 驱动。

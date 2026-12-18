@@ -1,0 +1,673 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "commands.h"
+
+#include "sha256.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+static const KpLockTarget *find_lock_target(const KpLock *lock,
+                                            const char *name)
+{
+    for (size_t i = 0U; i < lock->target_count; i++) {
+        if (strcmp(lock->targets[i].name, name) == 0)
+            return &lock->targets[i];
+    }
+    return NULL;
+}
+
+static const KpLockPackage *find_lock_package(const KpLock *lock,
+                                              const char *name)
+{
+    for (size_t i = 0U; i < lock->package_count; i++) {
+        if (strcmp(lock->packages[i].name, name) == 0)
+            return &lock->packages[i];
+    }
+    return NULL;
+}
+
+static bool strvec_equal(const KpStrVec *left, const KpStrVec *right)
+{
+    if (left->len != right->len)
+        return false;
+    for (size_t i = 0U; i < left->len; i++) {
+        if (strcmp(left->items[i], right->items[i]) != 0)
+            return false;
+    }
+    return true;
+}
+
+static bool target_matches_lock(const KpTarget *target,
+                                const KpLockTarget *locked)
+{
+    return strcmp(target->arch, locked->arch) == 0 &&
+           strcmp(target->platform, locked->platform) == 0 &&
+           strcmp(target->boot, locked->boot) == 0 &&
+           strcmp(target->config_hash, locked->config_hash) == 0 &&
+           strvec_equal(&target->cflags, &locked->cflags) &&
+           strvec_equal(&target->ldflags, &locked->ldflags);
+}
+
+static const KpTarget *select_target(const KpWorkspace *workspace,
+                                     const char *name)
+{
+    const char *wanted = name != NULL ? name : workspace->default_target;
+    const KpTarget *target = kp_workspace_find_target(workspace, wanted);
+
+    if (target == NULL)
+        kp_die("target '%s' is not defined in the workspace", wanted);
+    return target;
+}
+
+static void load_lock(const KpWorkspace *workspace, KpLock *lock)
+{
+    if (!kp_path_exists(workspace->lock_path))
+        kp_die("no %s in '%s'; run kpm sync first",
+               KPM_LOCK_FILE, workspace->root);
+    kp_lock_load(workspace, lock);
+}
+
+static void require_metadata_matches_lock(const KpWorkspace *workspace,
+                                          const KpLock *lock)
+{
+    if (strcmp(workspace->name, lock->workspace) != 0 ||
+        strcmp(workspace->default_target, lock->default_target) != 0 ||
+        strcmp(workspace->vendor_rel, lock->vendor) != 0)
+        kp_die("workspace metadata changed since kpm.lock was written; run kpm sync --update");
+    if (workspace->target_count != lock->target_count)
+        kp_die("workspace targets changed since kpm.lock was written; run kpm sync --update");
+    for (size_t i = 0U; i < workspace->target_count; i++) {
+        const KpTarget *target = &workspace->targets[i];
+        const KpLockTarget *locked = find_lock_target(lock, target->name);
+
+        if (locked == NULL || !target_matches_lock(target, locked))
+            kp_die("target '%s' changed since kpm.lock was written; run kpm sync --update",
+                   target->name);
+    }
+    if (workspace->package_count != lock->package_count)
+        kp_die("workspace packages changed since kpm.lock was written; run kpm sync --update");
+    for (size_t i = 0U; i < workspace->package_count; i++) {
+        const KpPackageSource *source = &workspace->packages[i];
+        const KpLockPackage *locked = find_lock_package(lock, source->name);
+
+        if (locked == NULL || strcmp(source->raw, locked->source) != 0)
+            kp_die("package source for '%s' changed since kpm.lock was written; run kpm sync --update",
+                   source->name);
+    }
+}
+
+static void verify_vendor_artifacts(const KpWorkspace *workspace,
+                                    const KpLock *lock)
+{
+    for (size_t i = 0U; i < lock->artifact_count; i++) {
+        const KpLockArtifact *artifact = &lock->artifacts[i];
+        char *package_dir = kp_path_join(workspace->vendor_abs,
+                                         artifact->package);
+        char *path = kp_path_join(package_dir, artifact->path);
+        struct stat st;
+        char digest[65];
+
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+            kp_die("vendored artifact %s is missing; run kpm sync",
+                   path);
+        if ((uint64_t)st.st_size != artifact->size ||
+            kp_sha256_file(path, digest) != 0 ||
+            strcmp(digest, artifact->sha256) != 0)
+            kp_die("vendored artifact %s does not match kpm.lock; run kpm sync",
+                   path);
+        free(package_dir);
+        free(path);
+    }
+    for (size_t i = 0U; i < lock->package_count; i++) {
+        const KpLockPackage *package = &lock->packages[i];
+        char *package_dir = kp_path_join(workspace->vendor_abs, package->name);
+
+        for (size_t j = 0U; j < package->include.len; j++) {
+            char *path = kp_path_join(package_dir, package->include.items[j]);
+
+            if (!kp_path_is_dir(path))
+                kp_die("vendored include path %s is missing; run kpm sync",
+                       path);
+            free(path);
+        }
+        free(package_dir);
+    }
+}
+
+static void require_synced(const KpWorkspace *workspace, const KpLock *lock)
+{
+    require_metadata_matches_lock(workspace, lock);
+    verify_vendor_artifacts(workspace, lock);
+}
+
+static char *join_strings(const KpStrVec *items, const char *separator)
+{
+    KpStr out;
+
+    kp_str_init(&out);
+    for (size_t i = 0U; i < items->len; i++) {
+        if (i != 0U)
+            kp_str_puts(&out, separator);
+        kp_str_puts(&out, items->items[i]);
+    }
+    return kp_str_take(&out);
+}
+
+static void add_environment(const KpWorkspace *workspace, const KpLock *lock,
+                            const KpTarget *target, KpKvVec *env)
+{
+    KpStr include_dirs;
+
+    for (size_t i = 0U; i < target->config.len; i++)
+        kp_kvvec_put(env, target->config.items[i].key,
+                     target->config.items[i].value);
+    kp_kvvec_put(env, "KPM_TARGET", target->name);
+    kp_kvvec_put(env, "KPM_TARGET_ARCH", target->arch);
+    kp_kvvec_put(env, "KPM_TARGET_PLATFORM", target->platform);
+    kp_kvvec_put(env, "KPM_TARGET_BOOT", target->boot);
+    kp_kvvec_put(env, "KPM_TARGET_FILE", target->source_path);
+    kp_kvvec_put(env, "KPM_CONFIG_HASH", target->config_hash);
+    kp_kvvec_put(env, "KPM_WORKSPACE", workspace->root);
+    kp_kvvec_put(env, "KPM_LOCK", workspace->lock_path);
+    kp_kvvec_put(env, "KPM_VENDOR", workspace->vendor_abs);
+    {
+        char *joined = join_strings(&target->cflags, " ");
+
+        kp_kvvec_put(env, "KPM_CFLAGS", joined);
+        free(joined);
+    }
+    {
+        char *joined = join_strings(&target->ldflags, " ");
+
+        kp_kvvec_put(env, "KPM_LDFLAGS", joined);
+        free(joined);
+    }
+    kp_str_init(&include_dirs);
+    for (size_t i = 0U; i < lock->package_count; i++) {
+        char *package_dir = kp_path_join(workspace->vendor_abs,
+                                         lock->packages[i].name);
+
+        for (size_t j = 0U; j < lock->packages[i].include.len; j++) {
+            char *path = kp_path_join(package_dir,
+                                      lock->packages[i].include.items[j]);
+
+            if (include_dirs.len != 0U)
+                kp_str_putc(&include_dirs, ':');
+            kp_str_puts(&include_dirs, path);
+            free(path);
+        }
+        free(package_dir);
+    }
+    {
+        char *joined = kp_str_take(&include_dirs);
+
+        kp_kvvec_put(env, "KPM_INCLUDE_DIRS", joined);
+        free(joined);
+    }
+}
+
+static int run_target_command(const KpWorkspace *workspace, const KpLock *lock,
+                              const KpTarget *target, const KpStrVec *command)
+{
+    char **argv = kp_calloc(command->len + 1U, sizeof(*argv));
+    KpKvVec env;
+    int rc;
+
+    for (size_t i = 0U; i < command->len; i++)
+        argv[i] = command->items[i];
+    kp_kvvec_init(&env);
+    add_environment(workspace, lock, target, &env);
+    rc = kp_run(workspace->root, argv, env.items, env.len, NULL);
+    kp_kvvec_free(&env);
+    free(argv);
+    return rc;
+}
+
+int kp_cmd_build(const KpWorkspace *workspace, const char *target_name)
+{
+    KpLock lock;
+    const KpTarget *target = select_target(workspace, target_name);
+    int rc;
+
+    load_lock(workspace, &lock);
+    require_synced(workspace, &lock);
+    if (target->build.len == 0U) {
+        kp_lock_free(&lock);
+        kp_die("target '%s' has no build command", target->name);
+    }
+    printf("kpm: build %s\n", target->name);
+    rc = run_target_command(workspace, &lock, target, &target->build);
+    kp_lock_free(&lock);
+    if (rc != 0) {
+        fprintf(stderr, "kpm: build failed for target '%s' (exit %d)\n",
+                target->name, rc);
+        return 1;
+    }
+    return 0;
+}
+
+int kp_cmd_run(const KpWorkspace *workspace, const char *target_name)
+{
+    KpLock lock;
+    const KpTarget *target = select_target(workspace, target_name);
+    int rc;
+
+    load_lock(workspace, &lock);
+    require_synced(workspace, &lock);
+    if (target->run.len == 0U) {
+        kp_lock_free(&lock);
+        kp_die("target '%s' has no run command", target->name);
+    }
+    printf("kpm: run %s\n", target->name);
+    rc = run_target_command(workspace, &lock, target, &target->run);
+    kp_lock_free(&lock);
+    if (rc != 0) {
+        fprintf(stderr, "kpm: run failed for target '%s' (exit %d)\n",
+                target->name, rc);
+        return 1;
+    }
+    return 0;
+}
+
+int kp_cmd_test_matrix(const KpWorkspace *workspace)
+{
+    KpLock lock;
+    size_t failures = 0U;
+
+    load_lock(workspace, &lock);
+    require_synced(workspace, &lock);
+    for (size_t i = 0U; i < workspace->target_count; i++) {
+        const KpTarget *target = &workspace->targets[i];
+        int rc;
+
+        printf("\n== kpm test: %s (%s/%s/%s) ==\n", target->name,
+               target->arch, target->platform, target->boot);
+        if (target->build.len == 0U || target->run.len == 0U) {
+            fprintf(stderr, "kpm: target '%s' needs both build and run commands\n",
+                    target->name);
+            failures++;
+            continue;
+        }
+        rc = run_target_command(workspace, &lock, target, &target->build);
+        if (rc != 0) {
+            fprintf(stderr, "kpm: build failed for target '%s' (exit %d)\n",
+                    target->name, rc);
+            failures++;
+            continue;
+        }
+        rc = run_target_command(workspace, &lock, target, &target->run);
+        if (rc != 0) {
+            fprintf(stderr, "kpm: run failed for target '%s' (exit %d)\n",
+                    target->name, rc);
+            failures++;
+        }
+    }
+    kp_lock_free(&lock);
+    if (failures != 0U) {
+        fprintf(stderr, "kpm: test-matrix: %zu target(s) failed\n", failures);
+        return 1;
+    }
+    printf("\nkpm: test-matrix: %zu target(s) passed\n",
+           workspace->target_count);
+    return 0;
+}
+
+static int find_lock_package_index(const KpLock *lock, const char *name)
+{
+    for (size_t i = 0U; i < lock->package_count; i++) {
+        if (strcmp(lock->packages[i].name, name) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
+static char *concat_strings(const char *a, const char *b)
+{
+    KpStr out;
+
+    kp_str_init(&out);
+    kp_str_puts(&out, a);
+    kp_str_puts(&out, b);
+    return kp_str_take(&out);
+}
+
+static void print_dependency(const KpLock *lock, size_t package_index,
+                             const char *prefix, bool last,
+                             unsigned char *state)
+{
+    const KpLockPackage *package = &lock->packages[package_index];
+
+    printf("%s%s%s %s", prefix, last ? "`-- " : "|-- ",
+           package->name, package->version);
+    if (package->contract[0] != '\0')
+        printf(" [%s]", package->contract);
+    printf("\n");
+    state[package_index] = 1U;
+    for (size_t i = 0U; i < lock->dependency_count; i++) {
+        const KpLockDependency *dep = &lock->dependencies[i];
+        int child;
+        bool child_last;
+
+        if (strcmp(dep->package, package->name) != 0)
+            continue;
+        child = find_lock_package_index(lock, dep->name);
+        child_last = true;
+        for (size_t j = i + 1U; j < lock->dependency_count; j++) {
+            if (strcmp(lock->dependencies[j].package, package->name) == 0) {
+                child_last = false;
+                break;
+            }
+        }
+        if (child < 0) {
+            printf("%s%s?? %s (not in lock)\n", prefix,
+                   child_last ? "    " : "|   ", dep->name);
+            continue;
+        }
+        if (state[child] == 1U) {
+            printf("%s%s%s %s (cycle)\n", prefix,
+                   child_last ? "    " : "|   ", lock->packages[child].name,
+                   lock->packages[child].version);
+            continue;
+        }
+        if (state[child] == 2U) {
+            printf("%s%s%s %s (already shown)\n", prefix,
+                   child_last ? "    " : "|   ", lock->packages[child].name,
+                   lock->packages[child].version);
+            continue;
+        }
+        {
+            char *next_prefix = concat_strings(prefix,
+                                               child_last ? "    " : "|   ");
+
+            print_dependency(lock, (size_t)child, next_prefix, child_last,
+                             state);
+            free(next_prefix);
+        }
+    }
+    state[package_index] = 2U;
+}
+
+int kp_cmd_tree(const KpWorkspace *workspace)
+{
+    KpLock lock;
+    unsigned char *state;
+    bool *referenced;
+
+    load_lock(workspace, &lock);
+    state = kp_calloc(lock.package_count, sizeof(*state));
+    referenced = kp_calloc(lock.package_count, sizeof(*referenced));
+    printf("workspace %s\n", lock.workspace);
+    for (size_t i = 0U; i < lock.dependency_count; i++) {
+        int index = find_lock_package_index(&lock, lock.dependencies[i].name);
+
+        if (index >= 0)
+            referenced[index] = true;
+    }
+    {
+        size_t remaining = 0U;
+
+        for (size_t i = 0U; i < lock.package_count; i++) {
+            if (!referenced[i])
+                remaining++;
+        }
+        for (size_t i = 0U; i < lock.package_count; i++) {
+            if (referenced[i] || state[i] != 0U)
+                continue;
+            print_dependency(&lock, i, "", --remaining == 0U, state);
+        }
+        for (size_t i = 0U; i < lock.package_count; i++) {
+            if (state[i] == 0U) {
+                bool has_later = false;
+
+                for (size_t j = i + 1U; j < lock.package_count; j++) {
+                    if (state[j] == 0U)
+                        has_later = true;
+                }
+                print_dependency(&lock, i, "", !has_later, state);
+            }
+        }
+    }
+    free(referenced);
+    free(state);
+    kp_lock_free(&lock);
+    return 0;
+}
+
+/* -- doctor --------------------------------------------------------------- */
+
+typedef struct {
+    size_t errors;
+    size_t warnings;
+} DoctorCounts;
+
+static void doctor_ok(const char *fmt, ...)
+{
+    va_list ap;
+
+    printf("  ok   ");
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    putchar('\n');
+}
+
+static void doctor_error(DoctorCounts *counts, const char *fmt, ...)
+{
+    va_list ap;
+
+    fprintf(stderr, "  error ");
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    counts->errors++;
+}
+
+static void doctor_warn(DoctorCounts *counts, const char *fmt, ...)
+{
+    va_list ap;
+
+    fprintf(stderr, "  warn  ");
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    counts->warnings++;
+}
+
+static void doctor_vendor(DoctorCounts *counts, const KpWorkspace *workspace,
+                          const KpLock *lock)
+{
+    for (size_t i = 0U; i < lock->artifact_count; i++) {
+        const KpLockArtifact *artifact = &lock->artifacts[i];
+        char *package_dir;
+        char *path;
+        struct stat st;
+        char digest[65];
+
+        if (find_lock_package(lock, artifact->package) == NULL) {
+            doctor_error(counts, "artifact %s belongs to unknown package '%s'",
+                         artifact->path, artifact->package);
+            continue;
+        }
+        package_dir = kp_path_join(workspace->vendor_abs, artifact->package);
+        path = kp_path_join(package_dir, artifact->path);
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+            doctor_error(counts, "artifact %s is missing from vendor", path);
+        } else if ((uint64_t)st.st_size != artifact->size ||
+                   kp_sha256_file(path, digest) != 0 ||
+                   strcmp(digest, artifact->sha256) != 0) {
+            doctor_error(counts, "artifact %s does not match its locked hash",
+                         path);
+        } else {
+            doctor_ok("artifact %s", artifact->path);
+        }
+        free(path);
+        free(package_dir);
+    }
+    for (size_t i = 0U; i < lock->package_count; i++) {
+        const KpLockPackage *package = &lock->packages[i];
+        char *package_dir = kp_path_join(workspace->vendor_abs, package->name);
+
+        for (size_t j = 0U; j < package->include.len; j++) {
+            char *path = kp_path_join(package_dir, package->include.items[j]);
+
+            if (!kp_path_is_dir(path))
+                doctor_error(counts, "include path %s/%s is missing from vendor",
+                             package->name, package->include.items[j]);
+            else
+                doctor_ok("include %s/%s", package->name,
+                          package->include.items[j]);
+            free(path);
+        }
+        free(package_dir);
+    }
+}
+
+static void doctor_dependencies(DoctorCounts *counts, const KpLock *lock)
+{
+    unsigned char *state = kp_calloc(lock->package_count, sizeof(*state));
+    size_t *stack = kp_malloc(lock->package_count * sizeof(*stack));
+    size_t *edge = kp_malloc(lock->package_count * sizeof(*edge));
+    bool have_packages = lock->package_count > 0U;
+
+    for (size_t i = 0U; i < lock->dependency_count; i++) {
+        const KpLockDependency *dep = &lock->dependencies[i];
+        int owner = find_lock_package_index(lock, dep->package);
+        int target = find_lock_package_index(lock, dep->name);
+
+        if (owner < 0)
+            doctor_error(counts, "dependency owner '%s' is not a package",
+                         dep->package);
+        if (target < 0) {
+            doctor_error(counts, "package '%s' depends on unknown package '%s'",
+                         dep->package, dep->name);
+            continue;
+        }
+        if (strcmp(dep->resolved, lock->packages[target].version) != 0)
+            doctor_error(counts, "dependency %s -> %s resolved to %s but package is %s",
+                         dep->package, dep->name, dep->resolved,
+                         lock->packages[target].version);
+        if (!kp_semver_satisfies(lock->packages[target].version, dep->constraint))
+            doctor_error(counts, "dependency %s -> %s does not satisfy %s",
+                         dep->package, dep->name, dep->constraint);
+        if (owner == target)
+            doctor_error(counts, "package '%s' depends on itself", dep->package);
+    }
+    if (have_packages) {
+        for (size_t start = 0U; start < lock->package_count; start++) {
+            size_t depth = 0U;
+
+            if (state[start] != 0U)
+                continue;
+            stack[0] = start;
+            edge[0] = 0U;
+            state[start] = 1U;
+            depth = 1U;
+            while (depth > 0U) {
+                size_t top = depth - 1U;
+                const KpLockPackage *package = &lock->packages[stack[top]];
+                bool advanced = false;
+
+                while (edge[top] < lock->dependency_count) {
+                    const KpLockDependency *dep =
+                        &lock->dependencies[edge[top]++];
+                    int child;
+
+                    if (strcmp(dep->package, package->name) != 0)
+                        continue;
+                    child = find_lock_package_index(lock, dep->name);
+                    if (child < 0)
+                        continue;
+                    if (state[child] == 1U) {
+                        doctor_error(counts, "dependency cycle includes '%s'",
+                                     dep->name);
+                        advanced = true;
+                        break;
+                    }
+                    if (state[child] == 0U) {
+                        stack[depth] = (size_t)child;
+                        edge[depth] = 0U;
+                        state[child] = 1U;
+                        depth++;
+                        advanced = true;
+                        break;
+                    }
+                }
+                if (!advanced) {
+                    state[stack[top]] = 2U;
+                    depth--;
+                }
+            }
+        }
+        doctor_ok("dependency graph checked");
+    }
+    free(state);
+    free(stack);
+    free(edge);
+}
+
+int kp_cmd_doctor(const KpWorkspace *workspace)
+{
+    KpLock lock;
+    DoctorCounts counts = {0U, 0U};
+    bool have_lock = kp_path_exists(workspace->lock_path);
+
+    printf("kpm doctor: %s (%s)\n", workspace->name, workspace->root);
+    if (!have_lock) {
+        doctor_error(&counts, "no %s; run kpm sync or kpm sync --update",
+                     KPM_LOCK_FILE);
+        fprintf(stderr, "kpm doctor: %zu error(s), %zu warning(s)\n",
+                counts.errors, counts.warnings);
+        return 1;
+    }
+    kp_lock_load(workspace, &lock);
+    if (strcmp(workspace->name, lock.workspace) != 0 ||
+        strcmp(workspace->default_target, lock.default_target) != 0 ||
+        strcmp(workspace->vendor_rel, lock.vendor) != 0)
+        doctor_error(&counts, "workspace metadata differs from kpm.lock");
+    else
+        doctor_ok("workspace metadata matches");
+    for (size_t i = 0U; i < workspace->target_count; i++) {
+        const KpTarget *target = &workspace->targets[i];
+        const KpLockTarget *locked = find_lock_target(&lock, target->name);
+
+        if (locked == NULL)
+            doctor_error(&counts, "target '%s' is missing from kpm.lock",
+                         target->name);
+        else if (!target_matches_lock(target, locked))
+            doctor_error(&counts, "target '%s' configuration differs from kpm.lock",
+                         target->name);
+        else
+            doctor_ok("target %s matches", target->name);
+    }
+    for (size_t i = 0U; i < workspace->package_count; i++) {
+        const KpPackageSource *source = &workspace->packages[i];
+        const KpLockPackage *locked = find_lock_package(&lock, source->name);
+
+        if (locked == NULL)
+            doctor_error(&counts, "package '%s' is missing from kpm.lock",
+                         source->name);
+        else if (strcmp(source->raw, locked->source) != 0)
+            doctor_error(&counts, "package '%s' source differs from kpm.lock",
+                         source->name);
+        else
+            doctor_ok("package %s source entry matches", source->name);
+        if (locked != NULL && locked->source_dirty)
+            doctor_warn(&counts, "package '%s' was locked from a dirty source tree",
+                        source->name);
+    }
+    if (workspace->package_count != lock.package_count ||
+        workspace->target_count != lock.target_count)
+        doctor_error(&counts, "package or target count differs from kpm.lock");
+    doctor_vendor(&counts, workspace, &lock);
+    doctor_dependencies(&counts, &lock);
+    kp_lock_free(&lock);
+    printf("kpm doctor: %zu error(s), %zu warning(s)\n",
+           counts.errors, counts.warnings);
+    return counts.errors == 0U ? 0 : 1;
+}
