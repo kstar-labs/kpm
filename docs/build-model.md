@@ -1,8 +1,8 @@
 # KPM build model (ADR)
 
-Status: Phase 1 plan model is implemented and `kt-demo` now has a `kpm plan`
-graph. The executor is the next phase. The old target `[build]` prototype remains
-frozen for the hello template.
+Status: The build graph, `kpm plan`, the native incremental executor, and the
+`kpm init` hello migration are implemented. The executor is sequential. package
+link requirements and package-owned compile sources remain future work.
 
 ## Context
 
@@ -19,9 +19,9 @@ kernel workspaces need:
 - multiple outputs per platform target.
 
 `[build]` is frozen and is not the basis for the new model. The old
-`[commands]`/`[build]` path remains compatible until the executor and migration
-are complete. The new graph is self-contained and does not inherit target
-`[compile]` flags.
+`[commands]`/`[build]` path remains as a compatibility fallback for targets that
+do not have a build graph. The new graph is self-contained and does not inherit
+target `[compile]` flags.
 
 ## Terms
 
@@ -113,8 +113,8 @@ Rules:
 - Object paths are target-scoped: `build/obj/<target>/<group>/<source>.o`.
   Targets therefore do not overwrite each other's objects.
 - A target may have both old `[commands]`/`[build]` data and the new graph;
-  `kpm plan` uses only the new graph. `kpm build` still uses the old path until
-  the executor is implemented.
+  when the graph is present, `kpm plan` and `kpm build` use it. The old
+  `[commands]`/`[build]` path is the fallback for targets without a graph.
 - Target config hashing includes compile profiles, compile groups, archives and
   link targets. The legacy `[compile]` flags are still hashed for old build
   compatibility, but the new plan does not use them.
@@ -189,7 +189,7 @@ requires `kpm sync --update`; changing package `[build].cflags` also requires
 `kpm sync --update`. Toolchain executable paths are environment configuration
 and are not part of the lock.
 
-## Phase 1 implementation
+## Plan implementation
 
 - `kpm plan [--target NAME]` prints comments and shell-quoted commands to stdout.
 - It prints compile commands, archive commands, link commands and binary-level
@@ -217,32 +217,48 @@ and are not part of the lock.
 - the `user_elf` compile group depending on the `user` link target.
 
 Its high target models the high-VMA `kb` + `high_smoke` compile groups and
-`build/high-smoke.bin` link target. `kpm plan` output for both targets was
-executed manually and the resulting binaries were validated by the existing
-`kpm test-matrix`; the old Makefile path still builds and runs.
+`build/high-smoke.bin` link target. `kpm build` now executes the build graph for
+both targets; direct `make` remains available through the old `[commands]`
+Makefile path. Generated plan commands were also executed and booted under QEMU,
+and `kpm test-matrix` passes.
 
-## Executor and Ninja
+## Executor
 
-Executor work is deliberately separate from this model. KPM does not invoke an
-external `ninja` command. Vendoring Ninja is technically possible: Ninja is
-Apache-2.0 licensed, but it is C++ and would add a C++ build-time dependency and a
-maintained upstream fork to a C11 tool. If that direction is chosen later, it
-should sit behind an internal executor interface, be pinned to a specific
-upstream revision with its license and notices, and be built into the KPM
-distribution rather than installed as a separate user tool.
+KPM now has a native, sequential, incremental executor:
 
-The alternative is a small KPM-native executor for this graph. The decision is
-deferred until the plan model is stable. The plan format does not assume Ninja.
+- compile, archive, link and objcopy actions are derived from the same graph as
+  `kpm plan` and run directly via `argv` (no shell);
+- it creates object/output directories and removes a stale output before
+  rebuilding it;
+- each successful action writes a command+input signature sidecar
+  (`<output>.kpm-cmd`); a step is skipped only when the output exists, the
+  signature matches, direct inputs are not newer, and dependency checks pass;
+- compile steps use GCC depfiles when `-MMD`/`-MD` is present; `-MF` is honored.
+  Dependency files are read on the next run, so header changes rebuild affected
+  objects only;
+- link steps treat the linker script, the generated link prelude, and package
+  `.ld` artifacts as inputs;
+- compile-group `needs`, archive inputs and link inputs determine execution
+  order; target-scoped object paths isolate platform targets.
 
-## Migration order
+The executor is not parallel yet. It does not vendor Ninja and does not invoke
+an external `ninja` command. Vendoring Ninja is technically possible (Apache-2.0,
+C++), but it would add a C++ build-time dependency and a maintained upstream
+fork to a C11 tool. The native executor was chosen first because it keeps KPM
+self-contained and because the current graph is small. A vendored Ninja remains
+a possible later backend behind the executor interface if parallel execution or
+more advanced rebuild semantics justify it.
+
+## Migration status
 
 1. Land the plan model and `kpm plan`. Done.
 2. Make the plan reproduce `kt-demo`'s Makefile, including archives,
-   `--whole-archive` and multiple link outputs. Done: the graph and plan are
-   implemented and the generated commands were executed and booted under QEMU.
-   `kpm build` still drives the old Makefile until the executor phase.
-3. Choose and implement the executor.
+   `--whole-archive` and multiple link outputs. Done.
+3. Choose and implement the executor. Done: native sequential incremental
+   executor.
 4. Migrate `kpm init`'s hello template from the frozen `[build]` prototype.
+   Done: it now generates a compile profile, compile group, link target and
+   direct QEMU run argv.
 
-The old `[build]` prototype remains available for the current hello demo but is
-not a stable extension point.
+The old `[build]` prototype remains available for projects that still carry that
+target, but it is frozen and the new init template no longer uses it.

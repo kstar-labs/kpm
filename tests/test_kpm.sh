@@ -331,8 +331,17 @@ test -f "$TMP/init-ws/linker/x86_64-qemu-q35-multiboot1.ld" || \
     fail "init did not create a linker script under linker/"
 test ! -e "$TMP/init-ws/Makefile" || fail "init unexpectedly created Makefile"
 test ! -e "$TMP/init-ws/run.sh" || fail "init unexpectedly created run.sh"
-grep -q '^\[build\]' "$TMP/init-ws/targets/x86_64-qemu-q35-multiboot1.toml" || \
-    fail "init target has no [build] section"
+grep -q '^\[toolchain\]' "$TMP/init-ws/targets/x86_64-qemu-q35-multiboot1.toml" || \
+    fail "init target has no [toolchain] section"
+grep -q '^\[\[compile_profile\]\]' "$TMP/init-ws/targets/x86_64-qemu-q35-multiboot1.toml" || \
+    fail "init target has no compile profile"
+grep -q '^\[\[compile_group\]\]' "$TMP/init-ws/targets/x86_64-qemu-q35-multiboot1.toml" || \
+    fail "init target has no compile group"
+grep -q '^\[\[link_target\]\]' "$TMP/init-ws/targets/x86_64-qemu-q35-multiboot1.toml" || \
+    fail "init target has no link target"
+if grep -q '^\[build\]' "$TMP/init-ws/targets/x86_64-qemu-q35-multiboot1.toml"; then
+    fail "init target unexpectedly uses the frozen [build] prototype"
+fi
 grep -q 'linker/x86_64-qemu-q35-multiboot1.ld' "$TMP/init-ws/targets/x86_64-qemu-q35-multiboot1.toml" || \
     fail "init target does not point at the linker script"
 grep -q 'name = "init-ws"' "$TMP/init-ws/kpm.toml" || fail "init workspace name"
@@ -622,6 +631,72 @@ expect_fail "plan after a compile graph change" \
     sh -c "cd '$TMP/plan-ws' && '$KPM' plan"
 grep -q 'changed since kpm.lock was written' "$TMP/out" || \
     fail "plan wrong error for a compile graph change"
+
+say "graph executor builds and skips up-to-date steps"
+rm -rf "$TMP/exec-ws"
+mkdir -p "$TMP/exec-ws/targets" "$TMP/exec-ws/src"
+cat > "$TMP/exec-ws/kpm.toml" <<'EOF'
+[workspace]
+name = "execws"
+default_target = "exec"
+targets = ["targets/exec.toml"]
+
+[[package]]
+name = "liba"
+source = "path:../pkgs/liba"
+EOF
+cat > "$TMP/exec-ws/targets/exec.toml" <<'EOF'
+[target]
+name = "exec"
+arch = "x86_64"
+platform = "test"
+boot = "none"
+
+[toolchain]
+cc = "cc"
+objcopy = "objcopy"
+
+[[compile_profile]]
+name = "base"
+cflags = ["-std=gnu11", "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-pic", "-fno-pie", "-nostdlib", "-mno-red-zone", "-mno-mmx", "-mno-sse", "-mno-sse2", "-mno-80387", "-nostdinc"]
+
+[[compile_group]]
+name = "main"
+sources = ["src/main.c"]
+profile = "base"
+
+[[link_target]]
+name = "app"
+inputs = ["main"]
+ldflags = ["-nostdlib", "-nostartfiles", "-nodefaultlibs", "-no-pie", "-Wl,-e,_start"]
+linker_script = "link.ld"
+output = "build/app"
+format = "elf"
+
+[commands]
+build = ["sh", "-c", "exit 1"]
+EOF
+cat > "$TMP/exec-ws/src/main.c" <<'EOF'
+void _start(void)
+{
+    for (;;) {
+    }
+}
+EOF
+cat > "$TMP/exec-ws/link.ld" <<'EOF'
+ENTRY(_start)
+SECTIONS { .text : { *(.text .text.*) } }
+EOF
+(cd "$TMP/exec-ws" && "$KPM" sync) >/dev/null
+(cd "$TMP/exec-ws" && "$KPM" build) > "$TMP/exec-build1.out"
+test -s "$TMP/exec-ws/build/app" || fail "graph executor did not produce output"
+(cd "$TMP/exec-ws" && "$KPM" build) > "$TMP/exec-build2.out"
+grep -q "is up to date" "$TMP/exec-build2.out" || \
+    fail "executor did not skip an up-to-date target"
+touch "$TMP/exec-ws/src/main.c"
+(cd "$TMP/exec-ws" && "$KPM" build) > "$TMP/exec-build3.out"
+grep -q 'compile src/main.c' "$TMP/exec-build3.out" || \
+    fail "executor did not rebuild after source change"
 
 say "a package has exactly one build table"
 rm -rf "$TMP/pkgs/badbuild" "$TMP/badbuild-ws"

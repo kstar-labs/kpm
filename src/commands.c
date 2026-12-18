@@ -2,6 +2,7 @@
 
 #include "commands.h"
 
+#include "plan.h"
 #include "sha256.h"
 
 #include <dirent.h>
@@ -313,7 +314,7 @@ static void put_ld_quoted(KpStr *out, const char *value)
  * knowing the vendor path.
  */
 char *kp_write_linker_prelude(const KpWorkspace *workspace,
-                                  const KpLock *lock)
+                              const KpLock *lock)
 {
     KpStrVec dirs;
     KpStr out;
@@ -361,6 +362,21 @@ char *kp_write_linker_prelude(const KpWorkspace *workspace,
     prelude_rel = kp_str_take(&path);
     prelude_abs = kp_path_join(workspace->root, prelude_rel);
 
+    {
+        char *existing = NULL;
+        size_t existing_len = 0U;
+
+        if (kp_read_file(prelude_abs, &existing, &existing_len) == 0 &&
+            existing_len == out.len &&
+            (out.len == 0U || memcmp(existing, out.data, out.len) == 0)) {
+            free(existing);
+            free(prelude_abs);
+            kp_str_free(&out);
+            kp_strvec_free(&dirs);
+            return prelude_rel;
+        }
+        free(existing);
+    }
     meta_dir = kp_path_join(workspace->root, KPM_WORK_DIR);
     if (kp_mkdir_p(meta_dir) != 0)
         kp_die("cannot create kpm work directory %s: %s", meta_dir,
@@ -566,12 +582,15 @@ static int run_target_command(const KpWorkspace *workspace, const KpLock *lock,
 
 static bool target_has_build(const KpTarget *target)
 {
-    return target->build.len != 0U || target->has_build;
+    return kp_target_has_plan_graph(target) || target->build.len != 0U ||
+           target->has_build;
 }
 
 static int run_build_target(const KpWorkspace *workspace, const KpLock *lock,
                             const KpTarget *target)
 {
+    if (kp_target_has_plan_graph(target))
+        return kp_plan_build_target(workspace, lock, target);
     if (target->build.len != 0U)
         return run_target_command(workspace, lock, target, &target->build);
     if (target->has_build)
