@@ -5,7 +5,7 @@
 - 每个包有一个 manifest，描述版本、来源、生成方式、产物、架构/平台支持、许可证和对外契约版本；
 - workspace 描述包集合，以及一个或多个 target（架构、平台、启动协议、配置和验证命令）；
 - `kpm.lock` 固定源码 commit、版本、生成器版本、产物哈希、target 配置哈希和编译 flags；
-- `kpm sync` 按 lockfile 执行生成、校验哈希，并把产物放进统一的 vendor 目录；
+- `kpm sync` 按 lockfile 执行生成、校验哈希，并把产物放进隐藏的 `.kpm/vendor` 缓存目录；
 - `kpm build`、`kpm run`、`kpm test-matrix` 调用 target 自己定义的构建脚本和 QEMU 运行脚本。
 
 当前版本 **0.1.0**，对应第一阶段 MVP。它已经可以用一个 workspace 管理多个 Git 仓库中的包，并重复生成、校验和分发它们的产物。
@@ -14,11 +14,14 @@
 
 ```sh
 cd /path/to/workspace
-kpm sync                 # 首次生成 kpm.lock 和 vendor/kpm
+kpm sync                 # 首次生成 kpm.lock 和 .kpm/vendor，之后校验
 kpm doctor               # 检查 lock、target 配置和 vendor
 kpm build                # 构建默认 target
 kpm test-matrix          # 遍历所有 target，依次 build + run
 ```
+
+`.kpm/vendor` 是本地生成目录，通常加入 `.gitignore`；新 clone 只需要保留
+manifest 和提交的 `kpm.lock`，然后运行 `kpm sync`。用户不需要手工创建这个目录。
 
 升级一个 Git source 或修改 target 配置后：
 
@@ -233,7 +236,6 @@ default_target = "x86_64-qemu-q35-multiboot1"
 targets = [
   "targets/x86_64-qemu-q35-multiboot1.toml",
 ]
-vendor = "vendor/kpm"
 
 [[package]]
 name = "kt"
@@ -253,18 +255,18 @@ source = "path:../../ks-lab"
 - `path:relative/or/absolute/path`：本地 checkout。该目录必须是 Git 工作树，`kpm` 会记录其 `HEAD`。
 - `git:https://host/repo.git` 或 `git:https://host/repo.git#ref`：Git 仓库。workspace 会在 `.kpm/sources/<name>` 中缓存一份，并按 lockfile 的 commit 检出。`#ref` 只在首次同步和 `--update` 时用于选择初始版本。
 
-`vendor` 缺省为 `vendor/kpm`。这个目录由 `kpm` 整体管理，**同步时会整体替换**；不要在手工放入未由 manifest 管理的文件。生成物布局是：
+`vendor` 缺省为 `.kpm/vendor`。这个目录由 `kpm` 整体管理，**同步时会整体替换**；它通常是 gitignore 的本地缓存，`kpm sync` 会自动创建，用户不需要手工创建。也可以显式设置 `vendor` 把产物放到项目内其他目录。生成物布局是：
 
 ```text
-vendor/kpm/<package>/<artifact.to>
+.kpm/vendor/<package>/<artifact.to>
 ```
 
 比如：
 
 ```text
-vendor/kpm/kt/include/kt.h
-vendor/kpm/km/include/km.h
-vendor/kpm/ks/include/ks.h
+.kpm/vendor/kt/include/kt.h
+.kpm/vendor/km/include/km.h
+.kpm/vendor/ks/include/ks.h
 ```
 
 ### 本地 source 的脏状态
@@ -324,12 +326,12 @@ run = ["sh", "run.sh"]
 | `KPM_CONFIG_HASH` | target 配置哈希 |
 | `KPM_WORKSPACE` | workspace 根目录 |
 | `KPM_LOCK` | lockfile 路径 |
-| `KPM_VENDOR` | vendor 根目录 |
+| `KPM_VENDOR` | vendor 根目录（默认 `.kpm/vendor`） |
 | `KPM_CFLAGS` | 空格拼接的 cflags |
 | `KPM_LDFLAGS` | 空格拼接的 ldflags |
 | `KPM_INCLUDE_DIRS` | 所有已锁定包的 include 目录，冒号分隔 |
 
-一个接入后的内核 Makefile 可以使用 `$(KPM_INCLUDE_DIRS)`（注意 Make 里应把冒号列表转换成 `-I` 参数）或显式写 vendor 路径。当前 kt-demo 已接入 kpm：Makefile 使用 `KPM_CFLAGS` / `KPM_LDFLAGS`，并显式引用 `vendor/kpm`；kpm 不强制接管最终链接。
+一个接入后的内核 Makefile 可以使用 `$(KPM_INCLUDE_DIRS)`（注意 Make 里应把冒号列表转换成 `-I` 参数）或显式使用 `KPM_VENDOR` 指向的路径。当前 kt-demo 已接入 kpm：Makefile 使用 `KPM_CFLAGS` / `KPM_LDFLAGS`，并从 `KPM_VENDOR` 推导头文件和 linker fragment 路径；kpm 不强制接管最终链接。
 
 ---
 
@@ -343,7 +345,7 @@ kpm_version = "0.1.0"
 hash_algorithm = "sha256"
 workspace = "kt-demo"
 default_target = "x86_64-qemu-q35-multiboot1"
-vendor = "vendor/kpm"
+vendor = ".kpm/vendor"
 
 [[target]]
 name = "x86_64-qemu-q35-multiboot1"
@@ -530,8 +532,8 @@ kpm 本身不硬编码包名或目录布局；当前已经按下面的方式接�
 - `task-lab`、`mem-lab`、`ks-lab` 的仓库根目录各有 `kpackage.toml`，声明包版本、
   契约、生成器和 artifact；
 - `kt-demo` 根目录有 `kpm.toml`，`targets/x86_64-qemu-q35-multiboot1.toml`
-  是当前 target，`kpm.lock` 和 `vendor/kpm/` 由 `kpm sync` 生成；
-- `kt-demo/Makefile` 从 `vendor/kpm` 取三个单头，并通过 `KPM_CFLAGS` /
+  是当前 target；`kpm.lock` 提交入库，`.kpm/vendor/` 由 `kpm sync` 生成且不入库；
+- `kt-demo/Makefile` 从 `.kpm/vendor` 取三个单头，并通过 `KPM_CFLAGS` /
   `KPM_LDFLAGS` 接收 target 的编译和链接 flags；直接 `make` 时使用 Makefile
   中的回退 flags；
 - `kt-demo/run.sh` 默认先尝试 KVM，KVM 初始化失败时回退 TCG，供

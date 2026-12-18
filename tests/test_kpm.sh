@@ -233,7 +233,6 @@ write_workspace() {
 name = "testws"
 default_target = "native"
 targets = ["targets/native.toml", "targets/alt.toml"]
-vendor = "vendor/kpm"
 
 [[package]]
 name = "liba"
@@ -253,8 +252,8 @@ write_workspace "$TMP/ws" "path:../pkgs/liba" "path:../pkgs/libb"
 say "sync creates lock and vendor"
 (cd "$TMP/ws" && "$KPM" sync)
 test -f "$TMP/ws/kpm.lock"
-test -f "$TMP/ws/vendor/kpm/liba/include/a.h"
-test -f "$TMP/ws/vendor/kpm/libb/include/b.h"
+test -f "$TMP/ws/.kpm/vendor/liba/include/a.h"
+test -f "$TMP/ws/.kpm/vendor/libb/include/b.h"
 grep -q 'source_commit = "' "$TMP/ws/kpm.lock" || fail "missing source_commit"
 grep -q 'generator_version = "0.1.0"' "$TMP/ws/kpm.lock" || fail "missing generator version"
 grep -Eq 'sha256 = "[0-9a-f]{64}"' "$TMP/ws/kpm.lock" || fail "missing artifact hash"
@@ -281,7 +280,7 @@ test -f "$TMP/ws/built.alt.alt" || fail "alt build marker missing"
 test -f "$TMP/ws/ran.alt.alt" || fail "alt run marker missing"
 
 say "doctor detects a corrupted vendor artifact"
-printf 'broken\n' > "$TMP/ws/vendor/kpm/liba/include/a.h"
+printf 'broken\n' > "$TMP/ws/.kpm/vendor/liba/include/a.h"
 expect_fail "doctor after vendor corruption" sh -c "cd '$TMP/ws' && '$KPM' doctor"
 grep -q 'does not match its locked hash' "$TMP/out" || fail "doctor wrong error for vendor corruption"
 (cd "$TMP/ws" && "$KPM" sync)
@@ -331,7 +330,7 @@ write_workspace "$TMP/remote-ws" "git:file://$TMP/bare-liba.git" \
     "git:file://$TMP/bare-libb.git"
 (cd "$TMP/remote-ws" && "$KPM" sync)
 test -d "$TMP/remote-ws/.kpm/sources/liba" || fail "git source cache missing"
-test -f "$TMP/remote-ws/vendor/kpm/libb/include/b.h" || fail "remote vendor missing"
+test -f "$TMP/remote-ws/.kpm/vendor/libb/include/b.h" || fail "remote vendor missing"
 (cd "$TMP/remote-ws" && "$KPM" sync)
 (cd "$TMP/remote-ws" && "$KPM" doctor)
 

@@ -813,7 +813,7 @@ void kp_workspace_load(const char *cwd, KpWorkspace *workspace)
             optional_entry(&doc, "workspace", -1, "vendor");
 
         if (vendor == NULL) {
-            workspace->vendor_rel = kp_strdup("vendor/kpm");
+            workspace->vendor_rel = kp_strdup(".kpm/vendor");
         } else {
             if (vendor->value.type != TOML_STRING)
                 die_at(workspace->manifest_path,
