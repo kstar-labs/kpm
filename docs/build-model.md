@@ -203,8 +203,8 @@ and are not part of the lock.
 
 ## kt-demo migration
 
-`kt-demo` target files carry the new graph; direct `make` and `run.sh` remain
-out-of-band project scripts. Its main target models:
+`kt-demo` target files carry the new graph and direct QEMU `[commands].run`;
+direct `make` remains an out-of-band project path. Its main target models:
 
 - compile groups for `kb`, `kt`, `km`, `ks`, the kernel/ports/arch sources,
   vendored `lwext4`, the embedded user ELF assembly, the user image, and the link

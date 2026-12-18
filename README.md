@@ -690,13 +690,14 @@ kpm 本身不硬编码包名或目录布局；当前已经按下面的方式接�
   是当前 target；`kpm.lock` 提交入库，`.kpm/vendor/` 由 `kpm sync` 生成且不入库；
 - `kt-demo/Makefile` 保留直接 `make` 入口；不经过 kpm 时使用 Makefile 内的回退
   flags，`kpm build` 则使用 target 中的新 build graph；
-- `kt-demo/run.sh` 默认先尝试 KVM，KVM 初始化失败时回退 TCG，供
-  `kpm test-matrix` 在不同的本机/CI 环境里执行。
+- `kt-demo` 的 target 使用 `[commands].run` 直接执行 QEMU，参数含
+  `timeout`、`-machine q35,accel=kvm:tcg`（先 KVM、再 TCG 回退）和串口；
+  `make run` 也使用同样的直接 QEMU 路径。
 
 `kt-demo` 的目标配置由新的 `[[compile_profile]]` / `[[compile_group]]` /
-`[[archive]]` / `[[link_target]]` build graph 驱动；直接 `make` 和直接运行
-`run.sh` 属于不经过 kpm 的外部路径。`kpm build`、`kpm plan` 使用新 graph；`kpm run`
-执行 target 的 run argv。构建结果已在 QEMU 下验证通过。
+`[[archive]]` / `[[link_target]]` build graph 驱动；直接 `make` 属于不经过 kpm 的
+外部路径。`kpm build`、`kpm plan` 使用新 graph；`kpm run` 执行 target 的 run argv。
+构建结果已在 QEMU 下验证通过。
 
 后续接入 `kb` 等包时，只需要在包仓库增加 `kpackage.toml`，在 workspace 的
 `[[package]]` 中登记 source，并在 target 中配置依赖的构建/运行命令；如果
