@@ -2,6 +2,7 @@
 
 #include "commands.h"
 #include "model.h"
+#include "plan.h"
 #include "registry.h"
 #include "sync.h"
 #include "util.h"
@@ -30,6 +31,8 @@ static void print_usage(FILE *out)
             "  sync [--update] [--allow-dirty]\n"
             "      Pin package sources, generate artifacts, verify hashes and\n"
             "      install them into the workspace vendor directory.\n"
+            "  plan [--target NAME]\n"
+            "      Print compile and link commands without executing them.\n"
             "  build [--target NAME]\n"
             "      Build the selected target (default: workspace default).\n"
             "  run [--target NAME]\n"
@@ -193,14 +196,17 @@ int main(int argc, char **argv)
         kp_workspace_free(&workspace);
         return 0;
     }
-    if (strcmp(command, "build") == 0 || strcmp(command, "run") == 0) {
+    if (strcmp(command, "plan") == 0 || strcmp(command, "build") == 0 ||
+        strcmp(command, "run") == 0) {
         const char *target = NULL;
         int rc;
 
         if (parse_build_or_run(argc, argv, index, &target) != 0)
-            return usage_error("invalid build/run options");
+            return usage_error("invalid plan/build/run options");
         kp_workspace_load(".", &workspace);
-        if (strcmp(command, "build") == 0)
+        if (strcmp(command, "plan") == 0)
+            rc = kp_cmd_plan(&workspace, target);
+        else if (strcmp(command, "build") == 0)
             rc = kp_cmd_build(&workspace, target);
         else
             rc = kp_cmd_run(&workspace, target);

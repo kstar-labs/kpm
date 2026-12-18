@@ -137,7 +137,8 @@ static void require_lock_package_metadata(const KpPackageSpec *spec,
         strcmp(spec->generator_version, locked->generator_version) != 0 ||
         strcmp(spec->manifest_hash, locked->manifest_hash) != 0 ||
         !strvec_equal(&spec->generator, &locked->generator) ||
-        !strvec_equal(&spec->include, &locked->include))
+        !strvec_equal(&spec->include, &locked->include) ||
+        !strvec_equal(&spec->build_cflags, &locked->build_cflags))
         kp_die("package '%s' metadata changed since kpm.lock was written; run kpm sync --update",
                spec->name);
 }
@@ -494,9 +495,11 @@ static KpLock *build_lock(const KpWorkspace *workspace,
             locked->source_dirty = prepared[i].source.dirty;
             kp_strvec_init(&locked->generator);
             kp_strvec_init(&locked->include);
+            kp_strvec_init(&locked->build_cflags);
             strvec_copy(&locked->generator, &spec->generator);
             locked->generator_version = kp_strdup(spec->generator_version);
             strvec_copy(&locked->include, &spec->include);
+            strvec_copy(&locked->build_cflags, &spec->build_cflags);
             locked->manifest_hash = kp_strdup(spec->manifest_hash);
             for (size_t j = 0U; j < prepared[i].artifact_count; j++) {
                 KpLockArtifact *artifact =

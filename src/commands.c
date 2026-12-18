@@ -53,8 +53,8 @@ static bool target_matches_lock(const KpTarget *target,
            strvec_equal(&target->ldflags, &locked->ldflags);
 }
 
-static const KpTarget *select_target(const KpWorkspace *workspace,
-                                     const char *name)
+const KpTarget *kp_select_target(const KpWorkspace *workspace,
+                                 const char *name)
 {
     const char *wanted = name != NULL ? name : workspace->default_target;
     const KpTarget *target = kp_workspace_find_target(workspace, wanted);
@@ -64,12 +64,20 @@ static const KpTarget *select_target(const KpWorkspace *workspace,
     return target;
 }
 
+static void require_synced(const KpWorkspace *workspace, const KpLock *lock);
+
 static void load_lock(const KpWorkspace *workspace, KpLock *lock)
 {
     if (!kp_path_exists(workspace->lock_path))
         kp_die("no %s in '%s'; run kpm sync first",
                KPM_LOCK_FILE, workspace->root);
     kp_lock_load(workspace, lock);
+}
+
+void kp_load_verified_lock(const KpWorkspace *workspace, KpLock *lock)
+{
+    load_lock(workspace, lock);
+    require_synced(workspace, lock);
 }
 
 static void require_metadata_matches_lock(const KpWorkspace *workspace,
@@ -304,7 +312,7 @@ static void put_ld_quoted(KpStr *out, const char *value)
  * payload linker script can use INCLUDE "package-fragment.ld" without
  * knowing the vendor path.
  */
-static char *write_linker_prelude(const KpWorkspace *workspace,
+char *kp_write_linker_prelude(const KpWorkspace *workspace,
                                   const KpLock *lock)
 {
     KpStrVec dirs;
@@ -438,6 +446,10 @@ static void add_environment(const KpWorkspace *workspace, const KpLock *lock,
     }
 }
 
+/*
+ * Frozen hello prototype. Do not add per-file/per-group flags here; the
+ * planned model lives in docs/build-model.md and is implemented by kpm plan.
+ */
 static int run_builtin_build(const KpWorkspace *workspace, const KpLock *lock,
                              const KpTarget *target)
 {
@@ -491,7 +503,7 @@ static int run_builtin_build(const KpWorkspace *workspace, const KpLock *lock,
     elf = build_elf_path(target->build_output);
     ensure_parent_directory(elf);
     ensure_parent_directory(target->build_output);
-    prelude = write_linker_prelude(workspace, lock);
+    prelude = kp_write_linker_prelude(workspace, lock);
     kp_strvec_free(&args);
     kp_strvec_init(&args);
     kp_strvec_push(&args, target->build_compiler);
@@ -579,7 +591,7 @@ static int run_target_command(const KpWorkspace *workspace, const KpLock *lock,
     for (size_t i = 0U; i < command->len; i++)
         argv[i] = command->items[i];
     kp_kvvec_init(&env);
-    prelude = write_linker_prelude(workspace, lock);
+    prelude = kp_write_linker_prelude(workspace, lock);
     add_environment(workspace, lock, target, prelude, &env);
     rc = kp_run(workspace->root, argv, env.items, env.len, NULL);
     kp_kvvec_free(&env);
@@ -591,11 +603,10 @@ static int run_target_command(const KpWorkspace *workspace, const KpLock *lock,
 int kp_cmd_build(const KpWorkspace *workspace, const char *target_name)
 {
     KpLock lock;
-    const KpTarget *target = select_target(workspace, target_name);
+    const KpTarget *target = kp_select_target(workspace, target_name);
     int rc;
 
-    load_lock(workspace, &lock);
-    require_synced(workspace, &lock);
+    kp_load_verified_lock(workspace, &lock);
     if (!target_has_build(target)) {
         kp_lock_free(&lock);
         kp_die("target '%s' has no build command or [build] section",
@@ -615,11 +626,10 @@ int kp_cmd_build(const KpWorkspace *workspace, const char *target_name)
 int kp_cmd_run(const KpWorkspace *workspace, const char *target_name)
 {
     KpLock lock;
-    const KpTarget *target = select_target(workspace, target_name);
+    const KpTarget *target = kp_select_target(workspace, target_name);
     int rc;
 
-    load_lock(workspace, &lock);
-    require_synced(workspace, &lock);
+    kp_load_verified_lock(workspace, &lock);
     if (target->run.len == 0U) {
         kp_lock_free(&lock);
         kp_die("target '%s' has no run command", target->name);
@@ -640,8 +650,7 @@ int kp_cmd_test_matrix(const KpWorkspace *workspace)
     KpLock lock;
     size_t failures = 0U;
 
-    load_lock(workspace, &lock);
-    require_synced(workspace, &lock);
+    kp_load_verified_lock(workspace, &lock);
     for (size_t i = 0U; i < workspace->target_count; i++) {
         const KpTarget *target = &workspace->targets[i];
         int rc;

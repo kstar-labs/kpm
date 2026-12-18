@@ -7,7 +7,7 @@
 _kpm_completion()
 {
     local cur prev
-    local commands="init add sync build run test-matrix tree doctor list explain info help version"
+    local commands="init add sync plan build run test-matrix tree doctor list explain info help version"
     local kpm_bin="${KPM_COMPLETION_BIN:-kpm}"
     local i word cmd dir targets target prefix
     local -a target_args
@@ -70,7 +70,7 @@ _kpm_completion()
     fi
 
     case "$cmd" in
-        build|run)
+        plan|build|run)
             if [[ $prev == "--target" ]]; then
                 targets=$("$kpm_bin" "${target_args[@]}" __targets 2>/dev/null)
                 COMPREPLY=( $(compgen -W "$targets" -- "$cur") )

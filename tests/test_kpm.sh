@@ -50,6 +50,9 @@ contract = "liba-abi-1"
 repository = "https://example.invalid/liba"
 include = ["include"]
 
+[build]
+cflags = ["-DLIBA_PKG=1"]
+
 [generate]
 argv = ["sh", "gen.sh"]
 version = "0.1.0"
@@ -87,6 +90,9 @@ license = "MIT"
 contract = "libb-abi-1"
 repository = "https://example.invalid/libb"
 include = ["include"]
+
+[build]
+cflags = ["-DLIBB_PKG=1"]
 
 [generate]
 argv = ["sh", "gen.sh"]
@@ -425,6 +431,201 @@ EOF
 test -s "$TMP/builtin-ws/build/app.bin" || fail "built-in build did not produce output"
 (cd "$TMP/builtin-ws" && "$KPM" test-matrix) >/dev/null
 
+say "plan prints per-group compile flags and multiple link outputs"
+rm -rf "$TMP/plan-ws"
+mkdir -p "$TMP/plan-ws/targets" "$TMP/plan-ws/src/include"
+cat > "$TMP/plan-ws/kpm.toml" <<'EOF'
+[workspace]
+name = "planws"
+default_target = "plan"
+targets = ["targets/plan.toml"]
+
+[[package]]
+name = "liba"
+source = "path:../pkgs/liba"
+
+[[package]]
+name = "libb"
+source = "path:../pkgs/libb"
+EOF
+cat > "$TMP/plan-ws/targets/plan.toml" <<'EOF'
+[target]
+name = "plan"
+arch = "x86_64"
+platform = "qemu-q35"
+boot = "multiboot1"
+
+[compile]
+cflags = ["-O2", "-DCOMMON=1"]
+ldflags = ["-nostdlib"]
+
+[toolchain]
+cc = "cc"
+objcopy = "objcopy"
+
+[[compile_group]]
+name = "kb"
+sources = ["src/kb_impl.c"]
+deps = ["liba"]
+cflags = ["-DKB_GROUP=1"]
+include = ["src/include"]
+
+[[compile_group]]
+name = "kt"
+sources = ["src/kt_impl.c"]
+deps = ["libb"]
+cflags = ["-DKT_GROUP=1"]
+
+[[compile_group]]
+name = "km"
+sources = ["src/km_impl.c"]
+deps = ["liba"]
+cflags = ["-DKM_GROUP=1"]
+
+[[compile_group]]
+name = "ks"
+sources = ["src/ks_impl.c"]
+deps = ["libb"]
+cflags = ["-DKS_GROUP=1"]
+
+[[compile_group]]
+name = "user"
+sources = ["src/user.c"]
+cflags = ["-fPIE"]
+
+[[link_target]]
+name = "kernel"
+inputs = ["kb", "kt", "km", "ks"]
+ldflags = ["-Wl,-z,noexecstack"]
+linker_script = "kernel.ld"
+output = "build/kernel.bin"
+
+[[link_target]]
+name = "user"
+inputs = ["user"]
+ldflags = ["-static-pie"]
+linker_script = "user.ld"
+format = "elf"
+output = "build/user.elf"
+EOF
+for f in kb_impl kt_impl km_impl ks_impl user; do
+    printf 'int %s_symbol;\n' "$f" > "$TMP/plan-ws/src/$f.c"
+done
+cat > "$TMP/plan-ws/kernel.ld" <<'EOF'
+ENTRY(_start)
+SECTIONS { .text : { *(.text .text.*) } }
+EOF
+cat > "$TMP/plan-ws/user.ld" <<'EOF'
+ENTRY(_start)
+SECTIONS { .text : { *(.text .text.*) } }
+EOF
+(cd "$TMP/plan-ws" && "$KPM" sync) >/dev/null
+(cd "$TMP/plan-ws" && "$KPM" plan) > "$TMP/plan.out"
+grep -Fxq '# kpm plan: target plan' "$TMP/plan.out" || fail "plan misses target header"
+grep -Fxq '# kpm plan: compile group kb' "$TMP/plan.out" || fail "plan misses kb group"
+grep -Fxq '# kpm plan: compile group kt' "$TMP/plan.out" || fail "plan misses kt group"
+grep -Fxq '# kpm plan: compile group km' "$TMP/plan.out" || fail "plan misses km group"
+grep -Fxq '# kpm plan: compile group ks' "$TMP/plan.out" || fail "plan misses ks group"
+grep -Fxq '# kpm plan: compile group user' "$TMP/plan.out" || fail "plan misses user group"
+grep -Fxq '# kpm plan: link target kernel' "$TMP/plan.out" || fail "plan misses kernel link"
+grep -Fxq '# kpm plan: link target user' "$TMP/plan.out" || fail "plan misses user link"
+kb_line=$(grep -F -- '-c src/kb_impl.c' "$TMP/plan.out")
+kt_line=$(grep -F -- '-c src/kt_impl.c' "$TMP/plan.out")
+km_line=$(grep -F -- '-c src/km_impl.c' "$TMP/plan.out")
+ks_line=$(grep -F -- '-c src/ks_impl.c' "$TMP/plan.out")
+user_line=$(grep -F -- '-c src/user.c' "$TMP/plan.out")
+printf '%s\n' "$kb_line" | grep -q -- '-DKB_GROUP=1' || fail "kb group lacks its cflag"
+printf '%s\n' "$kt_line" | grep -q -- '-DKT_GROUP=1' || fail "kt group lacks its cflag"
+printf '%s\n' "$km_line" | grep -q -- '-DKM_GROUP=1' || fail "km group lacks its cflag"
+printf '%s\n' "$ks_line" | grep -q -- '-DKS_GROUP=1' || fail "ks group lacks its cflag"
+printf '%s\n' "$kb_line" | grep -q -- '-DLIBA_PKG=1' || fail "kb group misses liba build cflags"
+if printf '%s\n' "$kb_line" | grep -q -- '-DLIBB_PKG=1'; then
+    fail "kb group unexpectedly gets libb cflags"
+fi
+printf '%s\n' "$kt_line" | grep -q -- '-DLIBB_PKG=1' || fail "kt group misses libb cflags"
+printf '%s\n' "$kt_line" | grep -q -- '-DLIBA_PKG=1' || fail "kt group misses transitive liba cflags"
+printf '%s\n' "$km_line" | grep -q -- '-DLIBA_PKG=1' || fail "km group misses liba cflags"
+printf '%s\n' "$ks_line" | grep -q -- '-DLIBB_PKG=1' || fail "ks group misses libb cflags"
+printf '%s\n' "$user_line" | grep -q -- '-fPIE' || fail "user group lacks its cflag"
+if printf '%s\n' "$user_line" | grep -q -- 'LIB._PKG'; then
+    fail "user group unexpectedly gets package cflags"
+fi
+printf '%s\n' "$kb_line" | grep -q -- '-Isrc/include' || fail "kb group misses project include"
+printf '%s\n' "$kb_line" | grep -q -- "-I$TMP/plan-ws/.kpm/vendor/liba/include" || \
+    fail "kb group misses package include"
+kernel_link=$(grep -F -- '-o build/kernel.elf' "$TMP/plan.out")
+user_link=$(grep -F -- '-o build/user.elf' "$TMP/plan.out")
+printf '%s\n' "$kernel_link" | grep -q -- '-Wl,-T,kernel.ld' || fail "kernel link misses its linker script"
+printf '%s\n' "$kernel_link" | grep -q -- '-Wl,-z,noexecstack' || fail "kernel link misses its ldflags"
+if printf '%s\n' "$kernel_link" | grep -q -- '-static-pie'; then
+    fail "kernel link unexpectedly gets user ldflags"
+fi
+printf '%s\n' "$user_link" | grep -q -- '-Wl,-T,user.ld' || fail "user link misses its linker script"
+printf '%s\n' "$user_link" | grep -q -- '-static-pie' || fail "user link misses its ldflags"
+if printf '%s\n' "$user_link" | grep -q -- '-Wl,-z,noexecstack'; then
+    fail "user link unexpectedly gets kernel ldflags"
+fi
+grep -Fq -- 'objcopy -O binary build/kernel.elf build/kernel.bin' "$TMP/plan.out" || \
+    fail "plan misses kernel objcopy"
+if grep -Fq -- 'objcopy -O binary build/user.elf' "$TMP/plan.out"; then
+    fail "plan unexpectedly objcopies the ELF user output"
+fi
+if [ -e "$TMP/plan-ws/build" ]; then
+    fail "plan unexpectedly created build outputs"
+fi
+grep -Fq -- '-Wl,-T,.kpm/kpm-link-prelude.ld' "$TMP/plan.out" || \
+    fail "plan misses generated link prelude"
+test -f "$TMP/plan-ws/.kpm/kpm-link-prelude.ld" || \
+    fail "plan did not create the link prelude"
+grep -Fq 'build_cflags = ["-DLIBA_PKG=1"]' "$TMP/plan-ws/kpm.lock" || \
+    fail "lock misses liba build cflags"
+sed -i 's/-DKB_GROUP=1/-DKB_GROUP=2/' "$TMP/plan-ws/targets/plan.toml"
+expect_fail "plan after a compile graph change" \
+    sh -c "cd '$TMP/plan-ws' && '$KPM' plan"
+grep -q 'changed since kpm.lock was written' "$TMP/out" || \
+    fail "plan wrong error for a compile graph change"
+
+say "a package has exactly one build table"
+rm -rf "$TMP/pkgs/badbuild" "$TMP/badbuild-ws"
+make_repo "$TMP/pkgs/badbuild"
+mkdir -p "$TMP/pkgs/badbuild/include"
+printf '#define BADBUILD 1\n' > "$TMP/pkgs/badbuild/include/bad.h"
+cat > "$TMP/pkgs/badbuild/kpackage.toml" <<'EOF'
+[package]
+name = "badbuild"
+version = "0.1.0"
+license = "MIT"
+contract = "badbuild-1"
+repository = "https://example.invalid/badbuild"
+include = ["include"]
+
+[[build]]
+cflags = ["-DBADBUILD=1"]
+
+[support]
+arch = ["any"]
+platform = ["any"]
+
+[[artifact]]
+from = "include/bad.h"
+to = "include/bad.h"
+EOF
+git_commit "$TMP/pkgs/badbuild"
+write_targets "$TMP/badbuild-ws"
+cat > "$TMP/badbuild-ws/kpm.toml" <<'EOF'
+[workspace]
+name = "badbuildws"
+default_target = "native"
+targets = ["targets/native.toml"]
+
+[[package]]
+name = "badbuild"
+source = "path:../pkgs/badbuild"
+EOF
+expect_fail "package with [[build]]" sh -c "cd '$TMP/badbuild-ws' && '$KPM' sync"
+grep -q 'build' "$TMP/out" || fail "package [[build]] wrong error"
+test ! -e "$TMP/badbuild-ws/kpm.lock" || fail "bad package unexpectedly produced a lock"
+
 say "build and run selected target"
 (cd "$TMP/ws" && "$KPM" build --target native)
 test -f "$TMP/ws/built.native.native" || fail "build marker missing"
@@ -519,6 +720,7 @@ EOF
     grep -Fxq 'explain' "$TMP/comp-commands.out" || fail "completion misses explain"
     grep -Fxq 'init' "$TMP/comp-commands.out" || fail "completion misses init"
     grep -Fxq 'add' "$TMP/comp-commands.out" || fail "completion misses add"
+    grep -Fxq 'plan' "$TMP/comp-commands.out" || fail "completion misses plan"
     comp_out 2 kpm sync -- > "$TMP/comp-sync.out"
     grep -Fxq -- '--update' "$TMP/comp-sync.out" || fail "completion misses --update"
     grep -Fxq -- '--allow-dirty' "$TMP/comp-sync.out" || fail "completion misses --allow-dirty"

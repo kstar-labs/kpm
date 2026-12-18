@@ -182,6 +182,18 @@ static const char *const target_keys[] = {
 static const char *const compile_keys[] = {
     "cflags", "ldflags", NULL
 };
+static const char *const toolchain_keys[] = {
+    "cc", "objcopy", NULL
+};
+static const char *const compile_group_keys[] = {
+    "name", "sources", "deps", "cflags", "include", NULL
+};
+static const char *const link_target_keys[] = {
+    "name", "inputs", "ldflags", "linker_script", "output", "format", NULL
+};
+static const char *const package_build_keys[] = {
+    "cflags", NULL
+};
 static const char *const command_keys[] = {
     "build", "run", NULL
 };
@@ -220,6 +232,9 @@ static void validate_package_schema(const TomlDoc *doc, const char *file)
         } else if (strcmp(entry->section, "dependency") == 0) {
             if (!key_in_list(dependency_keys, entry->key))
                 reject_unknown_key(file, entry);
+        } else if (strcmp(entry->section, "build") == 0) {
+            if (!key_in_list(package_build_keys, entry->key))
+                reject_unknown_key(file, entry);
         } else {
             die_at(file, "unsupported section [%s]", entry->section);
         }
@@ -244,6 +259,15 @@ static void validate_target_schema(const TomlDoc *doc, const char *file)
                 reject_unknown_key(file, entry);
         } else if (strcmp(entry->section, "build") == 0) {
             if (!key_in_list(build_keys, entry->key))
+                reject_unknown_key(file, entry);
+        } else if (strcmp(entry->section, "toolchain") == 0) {
+            if (!key_in_list(toolchain_keys, entry->key))
+                reject_unknown_key(file, entry);
+        } else if (strcmp(entry->section, "compile_group") == 0) {
+            if (!key_in_list(compile_group_keys, entry->key))
+                reject_unknown_key(file, entry);
+        } else if (strcmp(entry->section, "link_target") == 0) {
+            if (!key_in_list(link_target_keys, entry->key))
                 reject_unknown_key(file, entry);
         } else {
             die_at(file, "unsupported section [%s]", entry->section);
@@ -444,10 +468,58 @@ char *kp_target_config_hash(const KpTarget *target)
         hash_field(&buffer, "cflags", target->cflags.items[i]);
     for (size_t i = 0U; i < target->ldflags.len; i++)
         hash_field(&buffer, "ldflags", target->ldflags.items[i]);
+    for (size_t i = 0U; i < target->compile_group_count; i++) {
+        const KpCompileGroup *group = &target->compile_groups[i];
+
+        hash_field(&buffer, "compile_group.name", group->name);
+        for (size_t j = 0U; j < group->sources.len; j++)
+            hash_field(&buffer, "compile_group.source", group->sources.items[j]);
+        for (size_t j = 0U; j < group->deps.len; j++)
+            hash_field(&buffer, "compile_group.dep", group->deps.items[j]);
+        for (size_t j = 0U; j < group->cflags.len; j++)
+            hash_field(&buffer, "compile_group.cflag", group->cflags.items[j]);
+        for (size_t j = 0U; j < group->include.len; j++)
+            hash_field(&buffer, "compile_group.include", group->include.items[j]);
+    }
+    for (size_t i = 0U; i < target->link_target_count; i++) {
+        const KpLinkTarget *link = &target->link_targets[i];
+
+        hash_field(&buffer, "link_target.name", link->name);
+        for (size_t j = 0U; j < link->inputs.len; j++)
+            hash_field(&buffer, "link_target.input", link->inputs.items[j]);
+        for (size_t j = 0U; j < link->ldflags.len; j++)
+            hash_field(&buffer, "link_target.ldflag", link->ldflags.items[j]);
+        if (link->linker_script != NULL)
+            hash_field(&buffer, "link_target.linker_script",
+                       link->linker_script);
+        hash_field(&buffer, "link_target.output", link->output);
+        hash_field(&buffer, "link_target.format", link->format);
+    }
     kp_sha256_hex(buffer.data, buffer.len, digest);
     kp_str_free(&buffer);
     kp_str_free(&key);
     return kp_strdup(digest);
+}
+
+static void compile_group_free(KpCompileGroup *group)
+{
+    free(group->name);
+    kp_strvec_free(&group->sources);
+    kp_strvec_free(&group->deps);
+    kp_strvec_free(&group->cflags);
+    kp_strvec_free(&group->include);
+    memset(group, 0, sizeof(*group));
+}
+
+static void link_target_free(KpLinkTarget *link)
+{
+    free(link->name);
+    kp_strvec_free(&link->inputs);
+    kp_strvec_free(&link->ldflags);
+    free(link->linker_script);
+    free(link->output);
+    free(link->format);
+    memset(link, 0, sizeof(*link));
 }
 
 static void target_free(KpTarget *target)
@@ -469,6 +541,14 @@ static void target_free(KpTarget *target)
     free(target->build_output);
     kp_strvec_free(&target->build_sources);
     kp_strvec_free(&target->build_include);
+    free(target->toolchain_cc);
+    free(target->toolchain_objcopy);
+    for (size_t i = 0U; i < target->compile_group_count; i++)
+        compile_group_free(&target->compile_groups[i]);
+    free(target->compile_groups);
+    for (size_t i = 0U; i < target->link_target_count; i++)
+        link_target_free(&target->link_targets[i]);
+    free(target->link_targets);
     memset(target, 0, sizeof(*target));
 }
 
@@ -504,6 +584,9 @@ static void target_load_file(const char *workspace_root, const char *relative,
     require_table(&doc, path, "commands", false);
     require_table(&doc, path, "config", false);
     require_table(&doc, path, "build", false);
+    require_table(&doc, path, "toolchain", false);
+    require_array_table(&doc, path, "compile_group", false);
+    require_array_table(&doc, path, "link_target", false);
     read_string_array(&doc, path, "compile", -1, "cflags", false, true,
                       &target->cflags);
     read_string_array(&doc, path, "compile", -1, "ldflags", false, true,
@@ -569,6 +652,136 @@ static void target_load_file(const char *workspace_root, const char *relative,
             if (!kp_is_safe_relpath(target->build_include.items[i]))
                 die_at(path, "[build].include[%zu] must be a safe relative path",
                        i);
+        }
+    }
+    target->toolchain_cc = kp_strdup("cc");
+    target->toolchain_objcopy = kp_strdup("objcopy");
+    if (toml_section_exists(&doc, "toolchain")) {
+        const TomlEntry *entry = optional_entry(&doc, "toolchain", -1, "cc");
+
+        if (entry != NULL) {
+            if (entry->value.type != TOML_STRING ||
+                entry->value.string[0] == '\0')
+                die_at(path, "[toolchain].cc must be a non-empty string");
+            free(target->toolchain_cc);
+            target->toolchain_cc = kp_strdup(entry->value.string);
+        }
+        entry = optional_entry(&doc, "toolchain", -1, "objcopy");
+        if (entry != NULL) {
+            if (entry->value.type != TOML_STRING ||
+                entry->value.string[0] == '\0')
+                die_at(path, "[toolchain].objcopy must be a non-empty string");
+            free(target->toolchain_objcopy);
+            target->toolchain_objcopy = kp_strdup(entry->value.string);
+        }
+    }
+    target->compile_group_count = toml_array_count(&doc, "compile_group");
+    target->compile_groups = kp_calloc(target->compile_group_count,
+                                       sizeof(*target->compile_groups));
+    for (size_t i = 0U; i < target->compile_group_count; i++) {
+        KpCompileGroup *group = &target->compile_groups[i];
+        int idx = (int)i;
+
+        kp_strvec_init(&group->sources);
+        kp_strvec_init(&group->deps);
+        kp_strvec_init(&group->cflags);
+        kp_strvec_init(&group->include);
+        group->name = kp_strdup(want_string(&doc, path, "compile_group", idx,
+                                            "name"));
+        if (!kp_valid_name(group->name))
+            die_at(path, "invalid compile group name '%s'", group->name);
+        for (size_t j = 0U; j < i; j++) {
+            if (strcmp(target->compile_groups[j].name, group->name) == 0)
+                die_at(path, "duplicate compile group '%s'", group->name);
+        }
+        read_string_array(&doc, path, "compile_group", idx, "sources", true,
+                          false, &group->sources);
+        read_string_array(&doc, path, "compile_group", idx, "deps", false,
+                          true, &group->deps);
+        read_string_array(&doc, path, "compile_group", idx, "cflags", false,
+                          true, &group->cflags);
+        read_string_array(&doc, path, "compile_group", idx, "include", false,
+                          true, &group->include);
+        for (size_t j = 0U; j < group->sources.len; j++) {
+            if (!kp_is_safe_relpath(group->sources.items[j]))
+                die_at(path, "[compile_group].sources[%zu] must be a safe relative path",
+                       j);
+        }
+        for (size_t j = 0U; j < group->include.len; j++) {
+            if (!kp_is_safe_relpath(group->include.items[j]))
+                die_at(path, "[compile_group].include[%zu] must be a safe relative path",
+                       j);
+        }
+        for (size_t j = 0U; j < group->deps.len; j++) {
+            if (!kp_valid_name(group->deps.items[j]))
+                die_at(path, "invalid compile group dependency '%s'",
+                       group->deps.items[j]);
+        }
+    }
+    target->link_target_count = toml_array_count(&doc, "link_target");
+    target->link_targets = kp_calloc(target->link_target_count,
+                                     sizeof(*target->link_targets));
+    for (size_t i = 0U; i < target->link_target_count; i++) {
+        KpLinkTarget *link = &target->link_targets[i];
+        int idx = (int)i;
+        const TomlEntry *entry;
+
+        kp_strvec_init(&link->inputs);
+        kp_strvec_init(&link->ldflags);
+        link->name = kp_strdup(want_string(&doc, path, "link_target", idx,
+                                           "name"));
+        if (!kp_valid_name(link->name))
+            die_at(path, "invalid link target name '%s'", link->name);
+        for (size_t j = 0U; j < i; j++) {
+            if (strcmp(target->link_targets[j].name, link->name) == 0)
+                die_at(path, "duplicate link target '%s'", link->name);
+        }
+        read_string_array(&doc, path, "link_target", idx, "inputs", true,
+                          false, &link->inputs);
+        read_string_array(&doc, path, "link_target", idx, "ldflags", false,
+                          true, &link->ldflags);
+        for (size_t j = 0U; j < link->inputs.len; j++) {
+            if (!kp_valid_name(link->inputs.items[j]))
+                die_at(path, "invalid link target input '%s'",
+                       link->inputs.items[j]);
+        }
+        entry = optional_entry(&doc, "link_target", idx, "linker_script");
+        if (entry != NULL) {
+            if (entry->value.type != TOML_STRING ||
+                !kp_is_safe_relpath(entry->value.string))
+                die_at(path, "[link_target].linker_script must be a safe relative path");
+            link->linker_script = kp_strdup(entry->value.string);
+        }
+        link->output = kp_strdup(want_string(&doc, path, "link_target", idx,
+                                             "output"));
+        if (!kp_is_safe_relpath(link->output))
+            die_at(path, "[link_target].output must be a safe relative path");
+        entry = optional_entry(&doc, "link_target", idx, "format");
+        if (entry == NULL) {
+            link->format = kp_strdup("binary");
+        } else {
+            if (entry->value.type != TOML_STRING ||
+                (strcmp(entry->value.string, "binary") != 0 &&
+                 strcmp(entry->value.string, "elf") != 0))
+                die_at(path, "[link_target].format must be 'binary' or 'elf'");
+            link->format = kp_strdup(entry->value.string);
+        }
+    }
+    for (size_t i = 0U; i < target->link_target_count; i++) {
+        for (size_t j = 0U; j < target->link_targets[i].inputs.len; j++) {
+            bool found = false;
+
+            for (size_t k = 0U; k < target->compile_group_count; k++) {
+                if (strcmp(target->compile_groups[k].name,
+                           target->link_targets[i].inputs.items[j]) == 0) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+                die_at(path, "link target '%s' references unknown compile group '%s'",
+                       target->link_targets[i].name,
+                       target->link_targets[i].inputs.items[j]);
         }
     }
     if (toml_section_exists(&doc, "config")) {
@@ -642,6 +855,7 @@ void kp_package_free(KpPackageSpec *package)
     free(package->generator_version);
     free(package->manifest_hash);
     kp_strvec_free(&package->include);
+    kp_strvec_free(&package->build_cflags);
     kp_strvec_free(&package->generator);
     kp_strvec_free(&package->support_arch);
     kp_strvec_free(&package->support_platform);
@@ -673,6 +887,7 @@ KpPackageSpec *kp_package_load(const char *dir)
     char digest[65];
 
     kp_strvec_init(&package->include);
+    kp_strvec_init(&package->build_cflags);
     kp_strvec_init(&package->generator);
     kp_strvec_init(&package->support_arch);
     kp_strvec_init(&package->support_platform);
@@ -683,6 +898,9 @@ KpPackageSpec *kp_package_load(const char *dir)
     require_table(&doc, path, "package", true);
     require_table(&doc, path, "generate", false);
     require_table(&doc, path, "support", true);
+    require_table(&doc, path, "build", false);
+    if (toml_section_is_array(&doc, "build"))
+        die_at(path, "[[build]] is not supported; a package has one [build] table");
     package->name = kp_strdup(want_string(&doc, path, "package", -1, "name"));
     package->version = kp_strdup(want_string(&doc, path, "package", -1, "version"));
     package->license = kp_strdup(want_string(&doc, path, "package", -1, "license"));
@@ -702,6 +920,9 @@ KpPackageSpec *kp_package_load(const char *dir)
             die_at(path, "include path '%s' is unsafe",
                    package->include.items[i]);
     }
+    if (toml_section_exists(&doc, "build"))
+        read_string_array(&doc, path, "build", -1, "cflags", true, false,
+                          &package->build_cflags);
     if (toml_section_exists(&doc, "generate")) {
         read_string_array(&doc, path, "generate", -1, "argv", true, false,
                           &package->generator);
@@ -1013,6 +1234,7 @@ static void lock_package_free(KpLockPackage *package)
     free(package->manifest_hash);
     kp_strvec_free(&package->generator);
     kp_strvec_free(&package->include);
+    kp_strvec_free(&package->build_cflags);
     memset(package, 0, sizeof(*package));
 }
 
@@ -1064,6 +1286,7 @@ static void lock_load_package(TomlDoc *doc, const char *file, size_t index,
 
     kp_strvec_init(&package->generator);
     kp_strvec_init(&package->include);
+    kp_strvec_init(&package->build_cflags);
     package->name = kp_strdup(want_string(doc, file, "package", idx, "name"));
     package->version = kp_strdup(want_string(doc, file, "package", idx, "version"));
     package->license = kp_strdup(want_string(doc, file, "package", idx, "license"));
@@ -1080,6 +1303,9 @@ static void lock_load_package(TomlDoc *doc, const char *file, size_t index,
                       &package->generator);
     read_string_array(doc, file, "package", idx, "include", true, false,
                       &package->include);
+    if (optional_entry(doc, "package", idx, "build_cflags") != NULL)
+        read_string_array(doc, file, "package", idx, "build_cflags", true,
+                          true, &package->build_cflags);
     if (!kp_valid_name(package->name) || !kp_valid_semver(package->version))
         die_at(file, "invalid package entry '%s'", package->name);
     if (!is_sha256_hex(package->manifest_hash))
@@ -1301,6 +1527,7 @@ void kp_lock_write(const KpWorkspace *workspace, const KpLock *lock)
         write_string_array_field(&out, "generator", &package->generator);
         write_string_field(&out, "generator_version", package->generator_version);
         write_string_array_field(&out, "include", &package->include);
+        write_string_array_field(&out, "build_cflags", &package->build_cflags);
         write_string_field(&out, "manifest_hash", package->manifest_hash);
     }
     for (size_t i = 0U; i < lock->artifact_count; i++) {

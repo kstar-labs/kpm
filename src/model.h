@@ -29,6 +29,7 @@ typedef struct {
     char *contract;
     char *repository;
     KpStrVec include;
+    KpStrVec build_cflags;
     KpStrVec generator;
     char *generator_version;
     KpArtifactSpec *artifacts;
@@ -40,6 +41,23 @@ typedef struct {
     KpStrVec support_boot;
     char *manifest_hash;
 } KpPackageSpec;
+
+typedef struct {
+    char *name;
+    KpStrVec sources;
+    KpStrVec deps;
+    KpStrVec cflags;
+    KpStrVec include;
+} KpCompileGroup;
+
+typedef struct {
+    char *name;
+    KpStrVec inputs;
+    KpStrVec ldflags;
+    char *linker_script;
+    char *output;
+    char *format;
+} KpLinkTarget;
 
 typedef struct {
     char *name;
@@ -58,6 +76,12 @@ typedef struct {
     KpStrVec build_sources;
     KpStrVec build_include;
     bool has_build;
+    char *toolchain_cc;
+    char *toolchain_objcopy;
+    KpCompileGroup *compile_groups;
+    size_t compile_group_count;
+    KpLinkTarget *link_targets;
+    size_t link_target_count;
     char *config_hash;
     char *source_path;
 } KpTarget;
@@ -104,6 +128,7 @@ typedef struct {
     KpStrVec generator;
     char *generator_version;
     KpStrVec include;
+    KpStrVec build_cflags;
     char *manifest_hash;
 } KpLockPackage;
 
