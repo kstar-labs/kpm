@@ -8,6 +8,10 @@
 
 #define KPM_VERSION "0.1.0"
 
+#ifndef KPM_DEFAULT_REGISTRY
+#define KPM_DEFAULT_REGISTRY "https://cxc.net.cn/kpm"
+#endif
+
 void *kp_malloc(size_t size);
 void *kp_calloc(size_t count, size_t size);
 void *kp_realloc(void *ptr, size_t size);

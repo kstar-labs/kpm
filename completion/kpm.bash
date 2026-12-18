@@ -7,7 +7,7 @@
 _kpm_completion()
 {
     local cur prev
-    local commands="sync build run test-matrix tree doctor list explain info help version"
+    local commands="init add sync build run test-matrix tree doctor list explain info help version"
     local kpm_bin="${KPM_COMPLETION_BIN:-kpm}"
     local i word cmd dir targets target prefix
     local -a target_args

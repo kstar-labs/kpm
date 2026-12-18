@@ -21,6 +21,11 @@ static void print_usage(FILE *out)
             "  kpm [-C DIR] <command> [options]\n"
             "\n"
             "Commands:\n"
+            "  init [DIR]\n"
+            "      Create a kpm workspace in DIR (default: current directory).\n"
+            "  add NAME [--source SPEC] [--no-deps]\n"
+            "      Add a package to the current workspace. Without --source, the\n"
+            "      registry is queried and dependencies are added as well.\n"
             "  sync [--update] [--allow-dirty]\n"
             "      Pin package sources, generate artifacts, verify hashes and\n"
             "      install them into the workspace vendor directory.\n"
@@ -129,6 +134,47 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    if (strcmp(command, "init") == 0) {
+        const char *destination = NULL;
+
+        if (index < argc)
+            destination = argv[index++];
+        if (index != argc)
+            return usage_error("init takes at most one directory");
+        return kp_cmd_init(destination);
+    }
+    if (strcmp(command, "add") == 0) {
+        const char *name = NULL;
+        const char *source = NULL;
+        bool no_deps = false;
+        int rc;
+
+        for (int i = index; i < argc; i++) {
+            if (strcmp(argv[i], "--source") == 0) {
+                if (i + 1 >= argc || source != NULL)
+                    return usage_error("add --source requires one argument");
+                source = argv[++i];
+            } else if (strncmp(argv[i], "--source=", 9U) == 0) {
+                if (source != NULL || argv[i][9] == '\0')
+                    return usage_error("add --source requires one argument");
+                source = argv[i] + 9;
+            } else if (strcmp(argv[i], "--no-deps") == 0) {
+                no_deps = true;
+            } else if (argv[i][0] == '-') {
+                return usage_error("unknown add option");
+            } else if (name == NULL) {
+                name = argv[i];
+            } else {
+                return usage_error("add takes exactly one package name");
+            }
+        }
+        if (name == NULL)
+            return usage_error("add requires a package name");
+        kp_workspace_load(".", &workspace);
+        rc = kp_cmd_add(&workspace, name, source, no_deps);
+        kp_workspace_free(&workspace);
+        return rc;
+    }
     if (strcmp(command, "sync") == 0) {
         bool update = false;
         bool allow_dirty = false;

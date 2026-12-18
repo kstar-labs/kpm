@@ -622,6 +622,8 @@ static void stage_and_swap_vendor(const KpWorkspace *workspace,
 
 void kp_sync(const KpWorkspace *workspace, bool update, bool allow_dirty)
 {
+    if (workspace->package_count == 0U)
+        kp_die("workspace has no packages; run 'kpm add NAME' first");
     KpLock *lock = NULL;
     KpPreparedPackage *prepared = NULL;
     bool have_lock = kp_path_exists(workspace->lock_path);

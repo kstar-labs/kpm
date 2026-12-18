@@ -880,11 +880,8 @@ void kp_workspace_load(const char *cwd, KpWorkspace *workspace)
             free(targets[i]);
         free(targets);
     }
-    require_array_table(&doc, workspace->manifest_path, "package", true);
+    require_array_table(&doc, workspace->manifest_path, "package", false);
     workspace->package_count = toml_array_count(&doc, "package");
-    if (workspace->package_count == 0U)
-        die_at(workspace->manifest_path,
-               "at least one [[package]] entry is required");
     workspace->packages = kp_calloc(workspace->package_count,
                                     sizeof(*workspace->packages));
     for (size_t i = 0U; i < workspace->package_count; i++) {

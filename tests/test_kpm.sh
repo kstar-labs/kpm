@@ -312,6 +312,58 @@ grep -q 'artifacts: include/b\.h, linker/b\.ld' "$TMP/explain.out" || fail "expl
 expect_fail "explain of an unknown package" sh -c "cd '$TMP/ws' && '$KPM' explain missing"
 grep -q "was not found in the registry" "$TMP/out" || fail "explain wrong error for unknown package"
 
+say "init creates an empty workspace"
+rm -rf "$TMP/init-ws"
+KPM_REGISTRY="file://$TMP/registry" "$KPM" init "$TMP/init-ws" > "$TMP/init.out"
+test -f "$TMP/init-ws/kpm.toml" || fail "init did not create kpm.toml"
+test -f "$TMP/init-ws/targets/x86_64-qemu-q35-multiboot1.toml" || \
+    fail "init did not create the default target"
+test -f "$TMP/init-ws/.gitignore" || fail "init did not create .gitignore"
+grep -q 'name = "init-ws"' "$TMP/init-ws/kpm.toml" || fail "init workspace name"
+grep -q "registry = \"file://$TMP/registry\"" "$TMP/init-ws/kpm.toml" || \
+    fail "init did not record KPM_REGISTRY"
+expect_fail "init over an existing workspace" \
+    env KPM_REGISTRY="file://$TMP/registry" "$KPM" init "$TMP/init-ws"
+grep -q 'already exists' "$TMP/out" || fail "init wrong error for existing workspace"
+expect_fail "sync on the empty initialized workspace" \
+    sh -c "cd '$TMP/init-ws' && '$KPM' sync"
+grep -q 'workspace has no packages' "$TMP/out" || fail "empty sync wrong error"
+
+say "add resolves registry dependencies"
+(cd "$TMP/init-ws" && "$KPM" add libb) > "$TMP/add.out"
+grep -q 'name = "libb"' "$TMP/init-ws/kpm.toml" || fail "add misses libb"
+grep -q 'name = "liba"' "$TMP/init-ws/kpm.toml" || fail "add misses dependency liba"
+grep -q 'source = "git:https://example.invalid/libb"' "$TMP/init-ws/kpm.toml" || \
+    fail "add derived wrong libb source"
+expect_fail "duplicate add" sh -c "cd '$TMP/init-ws' && '$KPM' add libb"
+grep -q 'already in the workspace' "$TMP/out" || fail "duplicate add wrong error"
+
+say "add --no-deps adds only the requested package"
+rm -rf "$TMP/nodeps-ws"
+KPM_REGISTRY="file://$TMP/registry" "$KPM" init "$TMP/nodeps-ws" >/dev/null
+(cd "$TMP/nodeps-ws" && "$KPM" add libb --no-deps) >/dev/null
+grep -q 'name = "libb"' "$TMP/nodeps-ws/kpm.toml" || fail "no-deps misses libb"
+if grep -q 'name = "liba"' "$TMP/nodeps-ws/kpm.toml"; then
+    fail "no-deps unexpectedly added liba"
+fi
+
+say "add --source adds a local source without the registry"
+rm -rf "$TMP/source-ws"
+"$KPM" init "$TMP/source-ws" >/dev/null
+(cd "$TMP/source-ws" && "$KPM" add liba --source "path:$TMP/pkgs/liba") >/dev/null
+grep -q "source = \"path:$TMP/pkgs/liba\"" "$TMP/source-ws/kpm.toml" || \
+    fail "explicit source not recorded"
+
+say "init + add + sync works end to end"
+rm -rf "$TMP/flow-ws"
+"$KPM" init "$TMP/flow-ws" >/dev/null
+(cd "$TMP/flow-ws" && "$KPM" add libb --source "path:$TMP/pkgs/libb" && \
+    "$KPM" add liba --source "path:$TMP/pkgs/liba") >/dev/null
+(cd "$TMP/flow-ws" && "$KPM" sync) >/dev/null
+test -f "$TMP/flow-ws/kpm.lock" || fail "flow sync did not write lock"
+test -f "$TMP/flow-ws/.kpm/vendor/libb/include/b.h" || fail "flow vendor missing"
+(cd "$TMP/flow-ws" && "$KPM" doctor) >/dev/null
+
 say "build and run selected target"
 (cd "$TMP/ws" && "$KPM" build --target native)
 test -f "$TMP/ws/built.native.native" || fail "build marker missing"
@@ -404,6 +456,8 @@ EOF
     grep -Fxq 'test-matrix' "$TMP/comp-commands.out" || fail "completion misses test-matrix"
     grep -Fxq 'list' "$TMP/comp-commands.out" || fail "completion misses list"
     grep -Fxq 'explain' "$TMP/comp-commands.out" || fail "completion misses explain"
+    grep -Fxq 'init' "$TMP/comp-commands.out" || fail "completion misses init"
+    grep -Fxq 'add' "$TMP/comp-commands.out" || fail "completion misses add"
     comp_out 2 kpm sync -- > "$TMP/comp-sync.out"
     grep -Fxq -- '--update' "$TMP/comp-sync.out" || fail "completion misses --update"
     grep -Fxq -- '--allow-dirty' "$TMP/comp-sync.out" || fail "completion misses --allow-dirty"

@@ -7,9 +7,25 @@
 - `kpm.lock` 固定源码 commit、版本、生成器版本、产物哈希、target 配置哈希和编译 flags；
 - `kpm sync` 按 lockfile 执行生成、校验哈希，并把产物放进隐藏的 `.kpm/vendor` 缓存目录；
 - `kpm build`、`kpm run`、`kpm test-matrix` 调用 target 自己定义的构建脚本和 QEMU 运行脚本；
-- `kpm list` / `kpm explain` 从 workspace 配置的只读 registry 查询包目录。
+- `kpm list` / `kpm explain` 从 workspace 配置的只读 registry 查询包目录；
+- `kpm init` / `kpm add` 创建工作区，并按 registry 元数据添加包源和依赖。
 
 当前版本 **0.1.0**，对应第一阶段 MVP。它已经可以用一个 workspace 管理多个 Git 仓库中的包，并重复生成、校验和分发它们的产物。
+
+## 创建工作区
+
+```sh
+kpm init my-kernel
+cd my-kernel
+kpm add kb
+kpm sync
+```
+
+`init` 创建一个空工作区：`kpm.toml`、默认的
+`targets/x86_64-qemu-q35-multiboot1.toml` 和 `.gitignore`。`add` 把包源写进
+`kpm.toml`；默认从 registry 查包并递归加入依赖。`sync` 才真正克隆 source、
+生成 artifact 和写入 lock。新工程生成 target 的 build/run 命令默认是
+`["make"]` 和 `["./run.sh"]`，需要按项目替换。
 
 ## 最短使用路径
 
@@ -38,7 +54,7 @@ kpm sync --update
 
 - 带发布、认证和多版本的远程 registry 服务；当前只实现只读静态 index（见 [docs/registry.md](docs/registry.md)）；
 - 多版本依赖求解器（一个 workspace 中同一个包只解析一个版本）；
-- 自动拉取未在 workspace 中列出的传递依赖；
+- `sync` 自动解析/拉取未在 workspace 中列出的依赖；`kpm add` 会按 registry 把依赖写入 workspace，但 `sync` 本身不自动补包；
 - 通用 C/C++ 构建系统或编译器封装；
 - 二进制包发布；
 - 内核自身的链接脚本、启动协议和 QEMU 参数生成。
@@ -89,7 +105,7 @@ source "$HOME/.local/share/bash-completion/completions/kpm"
 
 可补全的例子：
 
-- `kpm <TAB>`：`sync`、`build`、`run`、`test-matrix`、`tree`、`doctor`、`list`、`explain` 等命令；
+- `kpm <TAB>`：`init`、`add`、`sync`、`build`、`run`、`test-matrix`、`tree`、`doctor`、`list`、`explain` 等命令；
 - `kpm sync --<TAB>`：`--update`、`--allow-dirty`；
 - `kpm build --target <TAB>` / `kpm run --target <TAB>`：workspace 中的 target 名；
 - `kpm build --target=<TAB>`：同样列出 target，并保留 `--target=` 前缀；
@@ -224,7 +240,9 @@ version = "^0.1"
 - caret，如 `^0.1.0`、`^0.1`；
 - tilde，如 `~0.1.0`。
 
-所有依赖必须显式列在 workspace 的 `[[package]]` 中。第一阶段不做传递依赖自动解析；依赖信息用于版本约束校验和 `kpm tree`。
+`sync` 阶段要求所有依赖都显式列在 workspace 的 `[[package]]` 中；`kpm add`
+会根据 registry 元数据把依赖写入 workspace，但 `sync` 本身不做传递依赖解析。
+依赖信息用于版本约束校验和 `kpm tree`。
 
 ---
 
@@ -257,10 +275,11 @@ source = "path:../../ks-lab"
 - `path:relative/or/absolute/path`：本地 checkout。该目录必须是 Git 工作树，`kpm` 会记录其 `HEAD`。
 - `git:https://host/repo.git` 或 `git:https://host/repo.git#ref`：Git 仓库。workspace 会在 `.kpm/sources/<name>` 中缓存一份，并按 lockfile 的 commit 检出。`#ref` 只在首次同步和 `--update` 时用于选择初始版本。
 
-`registry` 是可选的包目录索引 base URL；`kpm list` / `kpm explain` 读取
+`registry` 是可选的包目录索引 base URL，缺省为
+`https://cxc.net.cn/kpm`；`kpm list` / `kpm explain` / `kpm add` 读取
 `<registry>/index.toml`。环境变量 `KPM_REGISTRY` 会覆盖该字段。`registry`
-不写入 `kpm.lock`，只影响查询命令；索引格式与部署见
-[docs/registry.md](docs/registry.md)。
+不写入 `kpm.lock`，只影响查询和添加命令；索引格式与部署见
+[docs/registry.md](docs/registry.md)。`kpm init` 会显式写入默认地址。
 
 `vendor` 缺省为 `.kpm/vendor`。这个目录由 `kpm` 整体管理，**同步时会整体替换**；它通常是 gitignore 的本地缓存，`kpm sync` 会自动创建，用户不需要手工创建。也可以显式设置 `vendor` 把产物放到项目内其他目录。生成物布局是：
 
@@ -407,6 +426,31 @@ resolved = "0.1.0"
 
 ## 命令
 
+### `kpm init [DIR]`
+
+创建一个 kpm workspace（默认当前目录；给定 DIR 时创建该目录）。它生成：
+
+- `kpm.toml`，其中包含默认 target 和 registry；
+- `targets/x86_64-qemu-q35-multiboot1.toml`，build/run 命令是
+  `["make"]` / `["./run.sh"]` 占位；
+- 如果不存在 `.gitignore`，写入 `/.kpm/`。
+
+初始化后 package 列表为空，`kpm sync` 会要求先 `kpm add`；`init` 不会覆盖已有的
+`kpm.toml` 或默认 target 文件。
+
+### `kpm add NAME [--source SPEC] [--no-deps]`
+
+在已有 workspace 中登记一个包：
+
+- 默认查询 registry，找到包后把 `repository` 转成 `git:` source 写入
+  `kpm.toml`，并递归添加 registry 声明的依赖；
+- `--no-deps` 只添加请求的包；
+- `--source path:...|git:...` 为请求的包指定 source；此模式只添加该包，不查询
+  依赖，需要后续显式添加依赖。
+
+`add` 只修改 `kpm.toml`，不复制 vendor、不生成 lock；之后需要
+`kpm sync`（已有 lock 时用 `kpm sync --update`）。
+
 ### `kpm sync [--update] [--allow-dirty]`
 
 没有 `kpm.lock` 时，解析当前 source，执行生成器，写入 lockfile 和 vendor。
@@ -525,6 +569,8 @@ workspace kt-demo
 - 脏源码被默认拒绝，`--allow-dirty` 记录警告；
 - `tree` 展示包依赖关系；
 - `list` / `explain` 从 `file://` registry 读取索引，并报告未知包；
+- `init` 创建空工作区；`add` 解析 registry 依赖或显式 source，并完成
+  `init -> add -> sync` 本地闭环；
 - `build`/`run` 只构建、运行指定 target；
 - `test-matrix` 遍历多个 target；
 - `git:` source 被克隆到 `.kpm/sources` 并按锁定 commit 使用；
@@ -535,7 +581,7 @@ workspace kt-demo
 ## 当前限制
 
 1. 一个 workspace 中每个 package 只能有一个版本；没有多版本求解器。
-2. 所有依赖必须列在 workspace 中；不做传递依赖自动解析。
+2. 依赖必须列在 workspace 中；`kpm add` 可以按 registry 自动补入，但 `sync` 本身不做传递依赖解析。
 3. 所有 workspace package 需要支持所有 target；没有 target 级 package 过滤。
 4. 生成器按 workspace 中的 package 顺序执行；生成器之间不能互相依赖未 staged 的包产物。
 5. artifact 只支持单个普通文件；不支持目录递归复制。
@@ -543,7 +589,7 @@ workspace kt-demo
 7. 本地 path source 必须是 Git 工作树；不支持无版本控制的目录。
 8. 脏源码只能通过 `--allow-dirty` 显式记录，且不具可复现性。
 9. `doctor` 不重跑生成器，不 fetch Git source，也不校验最终内核镜像。
-10. registry 只支持只读静态 index；没有发布/认证、多版本求解、包下载安装和本地缓存。
+10. registry 只支持只读静态 index 和服务端 Git 镜像；没有发布/认证、多版本求解、直接安装预生成产物和本地 registry 缓存。
 
 ## 与现有 k* 仓库的关系
 
