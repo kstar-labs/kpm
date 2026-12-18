@@ -1,0 +1,83 @@
+# Registry 与包查询
+
+当前 k* 生态使用一个只读的静态 registry：
+
+```text
+https://cxc.net.cn/kpm/index.toml
+```
+
+`kpm list` 和 `kpm explain NAME` 读取这个索引。当前只提供包目录查询，还没有
+发布、认证、下载、安装或版本求解。
+
+## 配置
+
+在 workspace 的 `kpm.toml` 中设置 base URL：
+
+```toml
+[workspace]
+name = "kt-demo"
+default_target = "x86_64-qemu-q35-multiboot1"
+targets = ["targets/x86_64-qemu-q35-multiboot1.toml"]
+registry = "https://cxc.net.cn/kpm"
+```
+
+`kpm` 会在 base URL 后追加 `/index.toml`。环境变量 `KPM_REGISTRY` 优先于
+workspace 字段，便于本地验证：
+
+```sh
+KPM_REGISTRY="file:///tmp/registry" kpm list
+```
+
+`registry` 是查询配置，不写入 `kpm.lock`。
+
+## 命令
+
+```sh
+kpm list
+kpm explain kb
+```
+
+`list` 输出包名、版本和 summary。`explain` 输出 summary、description、
+license、contract、repository、支持平台、依赖和 artifact。`info` 是
+`explain` 的别名。
+
+## 索引格式
+
+索引使用 kpm 的 TOML 子集：
+
+```toml
+registry_version = 1
+
+[[package]]
+name = "kb"
+version = "0.2.0"
+summary = "x86_64 early boot and platform handoff library."
+description = "Longer explanation shown by kpm explain."
+license = "MIT"
+contract = "kb-1"
+repository = "https://github.com/pengzechen/kboot-lab"
+arch = ["x86_64"]
+platform = ["qemu-q35"]
+boot = ["multiboot1"]
+dependencies = ["ktypes ^0.1"]
+artifacts = ["include/kb.h", "linker/kb_boot.ld"]
+```
+
+必需字段是 `name`、`version`、`summary`、`license`、`contract`、
+`repository`；`description` 和各个数组字段可选。`dependencies` 和
+`artifacts` 目前是展示用字符串数组。
+
+## 当前部署
+
+- 索引文件放在服务器的 `/srv/kpm/index.toml`；
+- 现有 HTTPS server 通过 `location /kpm/` 映射到 `/srv/kpm/`；
+- 公共读取地址是 `https://cxc.net.cn/kpm/index.toml`；
+- 更新索引目前需要维护者上传，尚无 `kpm publish`。
+
+## 尚未实现
+
+- 多版本索引和版本求解；
+- 从 registry 下载/安装 artifact；
+- 发布者认证、签名和访问控制；
+- README、changelog 和包文档的分发；
+- 本地 registry 缓存。

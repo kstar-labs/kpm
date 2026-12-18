@@ -6,7 +6,8 @@
 - workspace 描述包集合，以及一个或多个 target（架构、平台、启动协议、配置和验证命令）；
 - `kpm.lock` 固定源码 commit、版本、生成器版本、产物哈希、target 配置哈希和编译 flags；
 - `kpm sync` 按 lockfile 执行生成、校验哈希，并把产物放进隐藏的 `.kpm/vendor` 缓存目录；
-- `kpm build`、`kpm run`、`kpm test-matrix` 调用 target 自己定义的构建脚本和 QEMU 运行脚本。
+- `kpm build`、`kpm run`、`kpm test-matrix` 调用 target 自己定义的构建脚本和 QEMU 运行脚本；
+- `kpm list` / `kpm explain` 从 workspace 配置的只读 registry 查询包目录。
 
 当前版本 **0.1.0**，对应第一阶段 MVP。它已经可以用一个 workspace 管理多个 Git 仓库中的包，并重复生成、校验和分发它们的产物。
 
@@ -35,7 +36,7 @@ kpm sync --update
 
 第一阶段**不**实现：
 
-- 类似 crates.io 的远程 registry；
+- 带发布、认证和多版本的远程 registry 服务；当前只实现只读静态 index（见 [docs/registry.md](docs/registry.md)）；
 - 多版本依赖求解器（一个 workspace 中同一个包只解析一个版本）；
 - 自动拉取未在 workspace 中列出的传递依赖；
 - 通用 C/C++ 构建系统或编译器封装；
@@ -48,7 +49,7 @@ kpm sync --update
 
 ## 构建
 
-要求：C11 编译器、GNU make、`git`。`kpm` 本身是 host 端工具，不需要内核交叉编译器。
+要求：C11 编译器、GNU make、`git`；`kpm list` / `kpm explain` 还需要 `curl`。`kpm` 本身是 host 端工具，不需要内核交叉编译器。
 
 ```sh
 make                 # 生成 build/kpm
@@ -63,7 +64,7 @@ make clean
 - `$(PREFIX)/bin/kpm`
 - `$(PREFIX)/share/bash-completion/completions/kpm`
 
-所有 C 文件使用 `-std=c11 -Wall -Wextra -Wpedantic -Werror` 编译；不依赖 libc 之外的第三方库，也不使用网络。
+所有 C 文件使用 `-std=c11 -Wall -Wextra -Wpedantic -Werror` 编译；不依赖 libc 之外的第三方库。`sync` / `build` / `run` 不访问网络；`list` / `explain` 通过外部 `curl` 读取 registry。
 
 ## Bash 补全
 
@@ -88,7 +89,7 @@ source "$HOME/.local/share/bash-completion/completions/kpm"
 
 可补全的例子：
 
-- `kpm <TAB>`：`sync`、`build`、`run`、`test-matrix`、`tree`、`doctor` 等命令；
+- `kpm <TAB>`：`sync`、`build`、`run`、`test-matrix`、`tree`、`doctor`、`list`、`explain` 等命令；
 - `kpm sync --<TAB>`：`--update`、`--allow-dirty`；
 - `kpm build --target <TAB>` / `kpm run --target <TAB>`：workspace 中的 target 名；
 - `kpm build --target=<TAB>`：同样列出 target，并保留 `--target=` 前缀；
@@ -104,13 +105,13 @@ source "$HOME/.local/share/bash-completion/completions/kpm"
 ```text
 workspace/
 ├── kpm.toml
-├── kpm.lock                  # kpm sync 生成
-├── .kpm/                     # 缓存和暂存区，应加入 .gitignore
+├── kpm.lock                  # 提交；固定源码、版本和产物哈希
+├── .kpm/                     # 缓存和生成物，应加入 .gitignore
+│   ├── vendor/               # kpm sync 生成的库产物
+│   └── sources/              # git source 缓存（如有）
 ├── targets/
 │   ├── x86_64-qemu-q35.toml
 │   └── aarch64-qemu-virt.toml
-├── vendor/
-│   └── kpm/                  # kpm 管理的 vendor 目录
 ├── Makefile
 ├── run.sh
 └── ...
@@ -236,6 +237,7 @@ default_target = "x86_64-qemu-q35-multiboot1"
 targets = [
   "targets/x86_64-qemu-q35-multiboot1.toml",
 ]
+registry = "https://example.invalid/kpm"
 
 [[package]]
 name = "kt"
@@ -254,6 +256,11 @@ source = "path:../../ks-lab"
 
 - `path:relative/or/absolute/path`：本地 checkout。该目录必须是 Git 工作树，`kpm` 会记录其 `HEAD`。
 - `git:https://host/repo.git` 或 `git:https://host/repo.git#ref`：Git 仓库。workspace 会在 `.kpm/sources/<name>` 中缓存一份，并按 lockfile 的 commit 检出。`#ref` 只在首次同步和 `--update` 时用于选择初始版本。
+
+`registry` 是可选的包目录索引 base URL；`kpm list` / `kpm explain` 读取
+`<registry>/index.toml`。环境变量 `KPM_REGISTRY` 会覆盖该字段。`registry`
+不写入 `kpm.lock`，只影响查询命令；索引格式与部署见
+[docs/registry.md](docs/registry.md)。
 
 `vendor` 缺省为 `.kpm/vendor`。这个目录由 `kpm` 整体管理，**同步时会整体替换**；它通常是 gitignore 的本地缓存，`kpm sync` 会自动创建，用户不需要手工创建。也可以显式设置 `vendor` 把产物放到项目内其他目录。生成物布局是：
 
@@ -446,6 +453,18 @@ kpm sync --update
 
 一个 target 失败不会阻止后续 target 的构建；最后汇总失败数并返回非零。这是运行 QEMU 回归矩阵的入口，QEMU 参数、超时和退出码检查仍由 target 的 run 脚本负责。
 
+### `kpm list`
+
+读取 workspace 的 `registry`（或 `KPM_REGISTRY`）指向的 `index.toml`，打印包名、
+版本和 summary。`list` 只读 registry，不会要求 `kpm.lock` 或 `.kpm/vendor`
+存在。
+
+### `kpm explain NAME`
+
+读取同一个 registry index，打印指定包的 summary、description、license、
+contract、repository、support、dependencies 和 artifacts。`info NAME` 是别名。
+未知包只会报错，不会触发构建或修改 workspace。
+
 ### `kpm tree`
 
 从 `kpm.lock` 打印包的依赖树，例如：
@@ -505,12 +524,13 @@ workspace kt-demo
 - Git 提交变化在未执行 `--update` 时被 `sync` 拒绝；
 - 脏源码被默认拒绝，`--allow-dirty` 记录警告；
 - `tree` 展示包依赖关系；
+- `list` / `explain` 从 `file://` registry 读取索引，并报告未知包；
 - `build`/`run` 只构建、运行指定 target；
 - `test-matrix` 遍历多个 target；
 - `git:` source 被克隆到 `.kpm/sources` 并按锁定 commit 使用；
 - Bash 补全能列出命令、选项和 workspace target（包括通过 `-C` 指定 workspace）。
 
-测试不访问网络，全部使用本机 `git`。
+测试不访问外网，使用本机 `git` 和 `curl file://`。
 
 ## 当前限制
 
@@ -523,7 +543,7 @@ workspace kt-demo
 7. 本地 path source 必须是 Git 工作树；不支持无版本控制的目录。
 8. 脏源码只能通过 `--allow-dirty` 显式记录，且不具可复现性。
 9. `doctor` 不重跑生成器，不 fetch Git source，也不校验最终内核镜像。
-10. 没有远端 registry、下载认证、签名和二进制包缓存。
+10. registry 只支持只读静态 index；没有发布/认证、多版本求解、包下载安装和本地缓存。
 
 ## 与现有 k* 仓库的关系
 

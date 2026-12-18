@@ -22,7 +22,8 @@ SRCS := \
 	src/model.c \
 	src/source.c \
 	src/sync.c \
-	src/commands.c
+	src/commands.c \
+	src/registry.c
 OBJS := $(patsubst src/%.c,build/obj/%.o,$(SRCS))
 DEPS := $(OBJS:.o=.d)
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Integration tests for kpm. Uses only local git repositories and no network.
+# Integration tests for kpm. Uses only local git repositories and file:// registry files.
 set -eu
 
 KPM_INPUT="${1:-build/kpm}"
@@ -233,6 +233,7 @@ write_workspace() {
 name = "testws"
 default_target = "native"
 targets = ["targets/native.toml", "targets/alt.toml"]
+registry = "file://$TMP/registry"
 
 [[package]]
 name = "liba"
@@ -247,6 +248,38 @@ EOF
 say "build fixtures"
 make_liba "$TMP/pkgs/liba"
 make_libb "$TMP/pkgs/libb"
+mkdir -p "$TMP/registry"
+cat > "$TMP/registry/index.toml" <<'EOF'
+registry_version = 1
+
+[[package]]
+name = "liba"
+version = "0.1.0"
+summary = "Fixture package A."
+description = "Fixture package A for registry tests."
+license = "MIT"
+contract = "liba-abi-1"
+repository = "https://example.invalid/liba"
+arch = ["any"]
+platform = ["any"]
+boot = []
+dependencies = []
+artifacts = ["include/a.h"]
+
+[[package]]
+name = "libb"
+version = "0.2.0"
+summary = "Fixture package B."
+description = "Fixture package B for registry tests."
+license = "MIT"
+contract = "libb-abi-1"
+repository = "https://example.invalid/libb"
+arch = ["any"]
+platform = ["any"]
+boot = []
+dependencies = ["liba ^0.1"]
+artifacts = ["include/b.h", "linker/b.ld"]
+EOF
 write_workspace "$TMP/ws" "path:../pkgs/liba" "path:../pkgs/libb"
 
 say "sync creates lock and vendor"
@@ -267,6 +300,17 @@ say "tree follows dependencies"
 grep -q 'libb 0.2.0' "$TMP/tree.out" || fail "tree misses libb"
 grep -q 'liba 0.1.0' "$TMP/tree.out" || fail "tree misses liba"
 grep -q '`-- liba 0.1.0' "$TMP/tree.out" || fail "tree does not place liba under libb"
+
+say "list and explain read the registry"
+(cd "$TMP/ws" && "$KPM" list) > "$TMP/list.out"
+grep -q '^liba  *0\.1\.0  *Fixture package A\.' "$TMP/list.out" || fail "list misses liba"
+grep -q '^libb  *0\.2\.0  *Fixture package B\.' "$TMP/list.out" || fail "list misses libb"
+(cd "$TMP/ws" && "$KPM" explain libb) > "$TMP/explain.out"
+grep -q '^libb 0\.2\.0$' "$TMP/explain.out" || fail "explain misses libb version"
+grep -q 'dependencies: liba \^0\.1' "$TMP/explain.out" || fail "explain misses libb dependency"
+grep -q 'artifacts: include/b\.h, linker/b\.ld' "$TMP/explain.out" || fail "explain misses libb artifacts"
+expect_fail "explain of an unknown package" sh -c "cd '$TMP/ws' && '$KPM' explain missing"
+grep -q "was not found in the registry" "$TMP/out" || fail "explain wrong error for unknown package"
 
 say "build and run selected target"
 (cd "$TMP/ws" && "$KPM" build --target native)
@@ -358,6 +402,8 @@ EOF
     comp_out 1 kpm "" > "$TMP/comp-commands.out"
     grep -Fxq 'sync' "$TMP/comp-commands.out" || fail "completion misses sync"
     grep -Fxq 'test-matrix' "$TMP/comp-commands.out" || fail "completion misses test-matrix"
+    grep -Fxq 'list' "$TMP/comp-commands.out" || fail "completion misses list"
+    grep -Fxq 'explain' "$TMP/comp-commands.out" || fail "completion misses explain"
     comp_out 2 kpm sync -- > "$TMP/comp-sync.out"
     grep -Fxq -- '--update' "$TMP/comp-sync.out" || fail "completion misses --update"
     grep -Fxq -- '--allow-dirty' "$TMP/comp-sync.out" || fail "completion misses --allow-dirty"

@@ -2,6 +2,7 @@
 
 #include "commands.h"
 #include "model.h"
+#include "registry.h"
 #include "sync.h"
 #include "util.h"
 
@@ -31,6 +32,10 @@ static void print_usage(FILE *out)
             "      Build and run every target in the workspace.\n"
             "  tree\n"
             "      Print the locked package dependency tree.\n"
+            "  list\n"
+            "      List packages in the configured registry.\n"
+            "  explain NAME\n"
+            "      Explain a package from the configured registry (alias: info).\n"
             "  doctor\n"
             "      Check the lockfile, target configs and vendored artifacts.\n"
             "  help\n"
@@ -182,6 +187,28 @@ int main(int argc, char **argv)
             return usage_error("doctor takes no options");
         kp_workspace_load(".", &workspace);
         rc = kp_cmd_doctor(&workspace);
+        kp_workspace_free(&workspace);
+        return rc;
+    }
+    if (strcmp(command, "list") == 0) {
+        int rc;
+
+        if (index != argc)
+            return usage_error("list takes no options");
+        kp_workspace_load(".", &workspace);
+        rc = kp_cmd_list(&workspace);
+        kp_workspace_free(&workspace);
+        return rc;
+    }
+    if (strcmp(command, "explain") == 0 || strcmp(command, "info") == 0) {
+        const char *name;
+        int rc;
+
+        if (index + 1 != argc)
+            return usage_error("explain requires exactly one package name");
+        name = argv[index];
+        kp_workspace_load(".", &workspace);
+        rc = kp_cmd_explain(&workspace, name);
         kp_workspace_free(&workspace);
         return rc;
     }

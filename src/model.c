@@ -186,7 +186,7 @@ static const char *const command_keys[] = {
     "build", "run", NULL
 };
 static const char *const workspace_keys[] = {
-    "name", "default_target", "targets", "vendor", NULL
+    "name", "default_target", "targets", "vendor", "registry", NULL
 };
 static const char *const workspace_package_keys[] = {
     "name", "source", NULL
@@ -826,6 +826,17 @@ void kp_workspace_load(const char *cwd, KpWorkspace *workspace)
     }
     workspace->vendor_abs = kp_path_join(workspace->root, workspace->vendor_rel);
     {
+        const TomlEntry *registry =
+            optional_entry(&doc, "workspace", -1, "registry");
+
+        if (registry != NULL) {
+            if (registry->value.type != TOML_STRING)
+                die_at(workspace->manifest_path,
+                       "[workspace].registry must be a string");
+            workspace->registry = kp_strdup(registry->value.string);
+        }
+    }
+    {
         const TomlEntry *targets_entry =
             want_entry(&doc, workspace->manifest_path, "workspace", -1, "targets");
 
@@ -905,6 +916,7 @@ void kp_workspace_free(KpWorkspace *workspace)
     free(workspace->default_target);
     free(workspace->vendor_rel);
     free(workspace->vendor_abs);
+    free(workspace->registry);
     for (size_t i = 0U; i < workspace->package_count; i++)
         package_source_free(&workspace->packages[i]);
     free(workspace->packages);

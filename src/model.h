@@ -77,6 +77,7 @@ typedef struct {
     char *default_target;
     char *vendor_rel;
     char *vendor_abs;
+    char *registry;
     KpPackageSource *packages;
     size_t package_count;
     KpStrVec target_files;
