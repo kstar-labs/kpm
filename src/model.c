@@ -185,6 +185,9 @@ static const char *const compile_keys[] = {
 static const char *const command_keys[] = {
     "build", "run", NULL
 };
+static const char *const build_keys[] = {
+    "compiler", "objcopy", "sources", "include", "linker_script", "output", NULL
+};
 static const char *const workspace_keys[] = {
     "name", "default_target", "targets", "vendor", "registry", NULL
 };
@@ -238,6 +241,9 @@ static void validate_target_schema(const TomlDoc *doc, const char *file)
                 reject_unknown_key(file, entry);
         } else if (strcmp(entry->section, "commands") == 0) {
             if (!key_in_list(command_keys, entry->key))
+                reject_unknown_key(file, entry);
+        } else if (strcmp(entry->section, "build") == 0) {
+            if (!key_in_list(build_keys, entry->key))
                 reject_unknown_key(file, entry);
         } else {
             die_at(file, "unsupported section [%s]", entry->section);
@@ -457,6 +463,12 @@ static void target_free(KpTarget *target)
     kp_strvec_free(&target->ldflags);
     kp_strvec_free(&target->build);
     kp_strvec_free(&target->run);
+    free(target->build_compiler);
+    free(target->build_objcopy);
+    free(target->build_linker_script);
+    free(target->build_output);
+    kp_strvec_free(&target->build_sources);
+    kp_strvec_free(&target->build_include);
     memset(target, 0, sizeof(*target));
 }
 
@@ -473,6 +485,8 @@ static void target_load_file(const char *workspace_root, const char *relative,
     kp_strvec_init(&target->ldflags);
     kp_strvec_init(&target->build);
     kp_strvec_init(&target->run);
+    kp_strvec_init(&target->build_sources);
+    kp_strvec_init(&target->build_include);
     if (toml_parse_file(path, &doc, error, sizeof(error)) != 0)
         kp_die("%s", error);
     validate_target_schema(&doc, path);
@@ -489,6 +503,7 @@ static void target_load_file(const char *workspace_root, const char *relative,
     require_table(&doc, path, "compile", false);
     require_table(&doc, path, "commands", false);
     require_table(&doc, path, "config", false);
+    require_table(&doc, path, "build", false);
     read_string_array(&doc, path, "compile", -1, "cflags", false, true,
                       &target->cflags);
     read_string_array(&doc, path, "compile", -1, "ldflags", false, true,
@@ -497,6 +512,65 @@ static void target_load_file(const char *workspace_root, const char *relative,
                       &target->build);
     read_string_array(&doc, path, "commands", -1, "run", false, false,
                       &target->run);
+    if (toml_section_exists(&doc, "build")) {
+        const TomlEntry *entry;
+
+        target->has_build = true;
+        entry = optional_entry(&doc, "build", -1, "compiler");
+        if (entry == NULL) {
+            target->build_compiler = kp_strdup("cc");
+        } else if (entry->value.type != TOML_STRING ||
+                   entry->value.string[0] == '\0') {
+            die_at(path, "[build].compiler must be a non-empty string");
+        } else {
+            target->build_compiler = kp_strdup(entry->value.string);
+        }
+        entry = optional_entry(&doc, "build", -1, "objcopy");
+        if (entry == NULL) {
+            target->build_objcopy = kp_strdup("objcopy");
+        } else if (entry->value.type != TOML_STRING ||
+                   entry->value.string[0] == '\0') {
+            die_at(path, "[build].objcopy must be a non-empty string");
+        } else {
+            target->build_objcopy = kp_strdup(entry->value.string);
+        }
+        entry = optional_entry(&doc, "build", -1, "linker_script");
+        if (entry != NULL) {
+            if (entry->value.type != TOML_STRING ||
+                !kp_is_safe_relpath(entry->value.string))
+                die_at(path, "[build].linker_script must be a safe relative path");
+            target->build_linker_script = kp_strdup(entry->value.string);
+        }
+        entry = optional_entry(&doc, "build", -1, "output");
+        if (entry == NULL) {
+            KpStr output;
+
+            kp_str_init(&output);
+            kp_str_puts(&output, "build/");
+            kp_str_puts(&output, target->name);
+            kp_str_puts(&output, ".bin");
+            target->build_output = kp_str_take(&output);
+        } else if (entry->value.type != TOML_STRING ||
+                   !kp_is_safe_relpath(entry->value.string)) {
+            die_at(path, "[build].output must be a safe relative path");
+        } else {
+            target->build_output = kp_strdup(entry->value.string);
+        }
+        read_string_array(&doc, path, "build", -1, "sources", true, false,
+                          &target->build_sources);
+        read_string_array(&doc, path, "build", -1, "include", false, true,
+                          &target->build_include);
+        for (size_t i = 0U; i < target->build_sources.len; i++) {
+            if (!kp_is_safe_relpath(target->build_sources.items[i]))
+                die_at(path, "[build].sources[%zu] must be a safe relative path",
+                       i);
+        }
+        for (size_t i = 0U; i < target->build_include.len; i++) {
+            if (!kp_is_safe_relpath(target->build_include.items[i]))
+                die_at(path, "[build].include[%zu] must be a safe relative path",
+                       i);
+        }
+    }
     if (toml_section_exists(&doc, "config")) {
         for (size_t i = 0U; i < doc.entry_count; i++) {
             const TomlEntry *entry = &doc.entries[i];

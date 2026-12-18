@@ -319,6 +319,16 @@ test -f "$TMP/init-ws/kpm.toml" || fail "init did not create kpm.toml"
 test -f "$TMP/init-ws/targets/x86_64-qemu-q35-multiboot1.toml" || \
     fail "init did not create the default target"
 test -f "$TMP/init-ws/.gitignore" || fail "init did not create .gitignore"
+test -f "$TMP/init-ws/src/main.c" || fail "init did not create src/main.c"
+test -f "$TMP/init-ws/src/kb_impl.c" || fail "init did not create src/kb_impl.c"
+test -f "$TMP/init-ws/linker/x86_64-qemu-q35-multiboot1.ld" || \
+    fail "init did not create a linker script under linker/"
+test ! -e "$TMP/init-ws/Makefile" || fail "init unexpectedly created Makefile"
+test ! -e "$TMP/init-ws/run.sh" || fail "init unexpectedly created run.sh"
+grep -q '^\[build\]' "$TMP/init-ws/targets/x86_64-qemu-q35-multiboot1.toml" || \
+    fail "init target has no [build] section"
+grep -q 'linker/x86_64-qemu-q35-multiboot1.ld' "$TMP/init-ws/targets/x86_64-qemu-q35-multiboot1.toml" || \
+    fail "init target does not point at the linker script"
 grep -q 'name = "init-ws"' "$TMP/init-ws/kpm.toml" || fail "init workspace name"
 grep -q "registry = \"file://$TMP/registry\"" "$TMP/init-ws/kpm.toml" || \
     fail "init did not record KPM_REGISTRY"
@@ -363,6 +373,57 @@ rm -rf "$TMP/flow-ws"
 test -f "$TMP/flow-ws/kpm.lock" || fail "flow sync did not write lock"
 test -f "$TMP/flow-ws/.kpm/vendor/libb/include/b.h" || fail "flow vendor missing"
 (cd "$TMP/flow-ws" && "$KPM" doctor) >/dev/null
+
+say "built-in build compiles and links without build commands"
+rm -rf "$TMP/builtin-ws"
+mkdir -p "$TMP/builtin-ws/src" "$TMP/builtin-ws/targets"
+cat > "$TMP/builtin-ws/src/start.c" <<'EOF'
+#include "a.h"
+void _start(void)
+{
+    (void)LIBA;
+    for (;;)
+        __asm__ volatile("hlt");
+}
+EOF
+cat > "$TMP/builtin-ws/link.ld" <<'EOF'
+ENTRY(_start)
+SECTIONS { .text : { *(.text .text.*) } }
+EOF
+cat > "$TMP/builtin-ws/targets/builtin.toml" <<'EOF'
+[target]
+name = "builtin"
+arch = "x86_64"
+platform = "qemu-q35"
+boot = "multiboot1"
+
+[compile]
+cflags = ["-std=gnu11", "-O2", "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-pie", "-fno-stack-protector", "-mno-red-zone", "-mno-mmx", "-mno-sse", "-mno-sse2", "-mno-80387", "-nostdinc"]
+ldflags = ["-nostdlib", "-nostartfiles", "-nodefaultlibs", "-no-pie", "-Wl,-e,_start"]
+
+[build]
+compiler = "cc"
+sources = ["src"]
+linker_script = "link.ld"
+output = "build/app.bin"
+
+[commands]
+run = ["sh", "-c", "test -s build/app.bin"]
+EOF
+cat > "$TMP/builtin-ws/kpm.toml" <<'EOF'
+[workspace]
+name = "builtinws"
+default_target = "builtin"
+targets = ["targets/builtin.toml"]
+
+[[package]]
+name = "liba"
+source = "path:../pkgs/liba"
+EOF
+(cd "$TMP/builtin-ws" && "$KPM" sync) >/dev/null
+(cd "$TMP/builtin-ws" && "$KPM" build) > "$TMP/builtin-build.out"
+test -s "$TMP/builtin-ws/build/app.bin" || fail "built-in build did not produce output"
+(cd "$TMP/builtin-ws" && "$KPM" test-matrix) >/dev/null
 
 say "build and run selected target"
 (cd "$TMP/ws" && "$KPM" build --target native)
