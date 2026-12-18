@@ -595,13 +595,14 @@ workspace kt-demo
 
 kpm 本身不硬编码包名或目录布局；当前已经按下面的方式接入了 k* 生态：
 
-- `task-lab`、`mem-lab`、`ks-lab` 的仓库根目录各有 `kpackage.toml`，声明包版本、
-  契约、生成器和 artifact；
+- `ktypes` 仓库根目录有 `kpackage.toml`：它是没有生成器步骤的 header-only
+  包，直接发布 `include/ktypes.h`；`task-lab`、`mem-lab`、`ks-lab` 的
+  `kpackage.toml` 都声明依赖它；
 - `kt-demo` 根目录有 `kpm.toml`，`targets/x86_64-qemu-q35-multiboot1.toml`
   是当前 target；`kpm.lock` 提交入库，`.kpm/vendor/` 由 `kpm sync` 生成且不入库；
-- `kt-demo/Makefile` 从 `.kpm/vendor` 取三个单头，并通过 `KPM_CFLAGS` /
-  `KPM_LDFLAGS` 接收 target 的编译和链接 flags；直接 `make` 时使用 Makefile
-  中的回退 flags；
+- `kt-demo/Makefile` 从 `.kpm/vendor` 取 ktypes 和三个库单头，并通过
+  `KPM_CFLAGS` / `KPM_LDFLAGS` 接收 target 的编译和链接 flags；直接 `make`
+  时使用 Makefile 中的回退 flags；
 - `kt-demo/run.sh` 默认先尝试 KVM，KVM 初始化失败时回退 TCG，供
   `kpm test-matrix` 在不同的本机/CI 环境里执行。
 
@@ -610,4 +611,5 @@ kpm 本身不硬编码包名或目录布局；当前已经按下面的方式接�
 同一个包需要按架构提供不同文件集，先拆成不同 package（如 `kb-x86_64`、
 `kb-aarch64`）或等待后续版本的 per-target artifact 支持。
 
-需要后续接入时，`kpm` 本身不需要知道 kt/km/ks/kb 的具体名称或目录布局；它完全由 manifest、target 和 workspace 驱动。
+`kpm` 本身不需要知道 ktypes、kt/km/ks 或 kb 的具体名称或目录布局；它完全由
+manifest、target 和 workspace 驱动。
