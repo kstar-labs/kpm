@@ -100,6 +100,10 @@ platform = ["any"]
 from = "build/b.h"
 to = "include/b.h"
 
+[[artifact]]
+from = "build/b.ld"
+to = "linker/b.ld"
+
 [[dependency]]
 name = "liba"
 version = "^0.1"
@@ -115,6 +119,9 @@ cat > build/b.h <<'HDR'
 #define LIBB (LIBA + 1)
 #endif
 HDR
+cat > build/b.ld <<'LD'
+.testfrag : { KEEP(*(.testfrag)) }
+LD
 EOF
     git_commit "$repo"
 }
@@ -182,6 +189,29 @@ cc $KPM_CFLAGS $incs -x c - -o "build-test.$MODE" <<'SOURCE'
 int main(void) { return LIBB == 2 ? 0 : 1; }
 SOURCE
 ./"build-test.$MODE"
+
+# Verify that the kpm-generated prelude makes INCLUDE "b.ld" resolvable.
+[ -n "${KPM_LINK_PRELUDE:-}" ]
+[ -f "$KPM_LINK_PRELUDE" ]
+cat > itest.c <<'ITEST'
+__attribute__((section(".testfrag"))) int marker = 1;
+void _start(void) { for (;;) {} }
+ITEST
+cat > itest.ld <<'ITEST_LD'
+ENTRY(_start)
+SECTIONS {
+    . = 0x10000;
+    INCLUDE "b.ld"
+    .text : { *(.text*) }
+    .rodata : { *(.rodata*) }
+    .data : { *(.data*) }
+}
+ITEST_LD
+cc -c -ffreestanding $KPM_CFLAGS itest.c -o itest.o
+cc -nostdlib -nostartfiles -nodefaultlibs -no-pie $KPM_LDFLAGS \
+    -Wl,-T,itest.ld itest.o -o itest
+test -f itest
+
 printf 'build:%s:%s:%s\n' "$KPM_TARGET" "$MODE" "$KPM_CFLAGS" > "built.$MODE.$KPM_TARGET"
 EOF
     cat > "$ws/run.sh" <<'EOF'
