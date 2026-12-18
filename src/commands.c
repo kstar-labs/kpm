@@ -31,26 +31,13 @@ static const KpLockPackage *find_lock_package(const KpLock *lock,
     return NULL;
 }
 
-static bool strvec_equal(const KpStrVec *left, const KpStrVec *right)
-{
-    if (left->len != right->len)
-        return false;
-    for (size_t i = 0U; i < left->len; i++) {
-        if (strcmp(left->items[i], right->items[i]) != 0)
-            return false;
-    }
-    return true;
-}
-
 static bool target_matches_lock(const KpTarget *target,
                                 const KpLockTarget *locked)
 {
     return strcmp(target->arch, locked->arch) == 0 &&
            strcmp(target->platform, locked->platform) == 0 &&
            strcmp(target->boot, locked->boot) == 0 &&
-           strcmp(target->config_hash, locked->config_hash) == 0 &&
-           strvec_equal(&target->cflags, &locked->cflags) &&
-           strvec_equal(&target->ldflags, &locked->ldflags);
+           strcmp(target->config_hash, locked->config_hash) == 0;
 }
 
 const KpTarget *kp_select_target(const KpWorkspace *workspace,
@@ -151,19 +138,6 @@ static void require_synced(const KpWorkspace *workspace, const KpLock *lock)
 {
     require_metadata_matches_lock(workspace, lock);
     verify_vendor_artifacts(workspace, lock);
-}
-
-static char *join_strings(const KpStrVec *items, const char *separator)
-{
-    KpStr out;
-
-    kp_str_init(&out);
-    for (size_t i = 0U; i < items->len; i++) {
-        if (i != 0U)
-            kp_str_puts(&out, separator);
-        kp_str_puts(&out, items->items[i]);
-    }
-    return kp_str_take(&out);
 }
 
 static bool ends_with(const char *text, const char *suffix)
@@ -273,8 +247,7 @@ char *kp_write_linker_prelude(const KpWorkspace *workspace,
 }
 
 static void add_environment(const KpWorkspace *workspace, const KpLock *lock,
-                            const KpTarget *target, const char *linker_prelude,
-                            KpKvVec *env)
+                            const KpTarget *target, KpKvVec *env)
 {
     KpStr include_dirs;
 
@@ -290,34 +263,6 @@ static void add_environment(const KpWorkspace *workspace, const KpLock *lock,
     kp_kvvec_put(env, "KPM_WORKSPACE", workspace->root);
     kp_kvvec_put(env, "KPM_LOCK", workspace->lock_path);
     kp_kvvec_put(env, "KPM_VENDOR", workspace->vendor_abs);
-    {
-        char *joined = join_strings(&target->cflags, " ");
-
-        kp_kvvec_put(env, "KPM_CFLAGS", joined);
-        free(joined);
-    }
-    {
-        KpStr ldflags;
-        char *joined;
-
-        kp_str_init(&ldflags);
-        if (linker_prelude != NULL) {
-            kp_str_puts(&ldflags, "-Wl,-T,");
-            kp_str_puts(&ldflags, linker_prelude);
-            if (target->ldflags.len != 0U)
-                kp_str_putc(&ldflags, ' ');
-        }
-        for (size_t i = 0U; i < target->ldflags.len; i++) {
-            if (i != 0U)
-                kp_str_putc(&ldflags, ' ');
-            kp_str_puts(&ldflags, target->ldflags.items[i]);
-        }
-        joined = kp_str_take(&ldflags);
-        kp_kvvec_put(env, "KPM_LDFLAGS", joined);
-        free(joined);
-        if (linker_prelude != NULL)
-            kp_kvvec_put(env, "KPM_LINK_PRELUDE", linker_prelude);
-    }
     kp_str_init(&include_dirs);
     for (size_t i = 0U; i < lock->package_count; i++) {
         char *package_dir = kp_path_join(workspace->vendor_abs,
@@ -343,39 +288,18 @@ static void add_environment(const KpWorkspace *workspace, const KpLock *lock,
 }
 
 static int run_target_command(const KpWorkspace *workspace, const KpLock *lock,
-                              const KpTarget *target, const KpStrVec *command);
-
-static bool target_has_build(const KpTarget *target)
-{
-    return kp_target_has_plan_graph(target) || target->build.len != 0U;
-}
-
-static int run_build_target(const KpWorkspace *workspace, const KpLock *lock,
-                            const KpTarget *target)
-{
-    if (kp_target_has_plan_graph(target))
-        return kp_plan_build_target(workspace, lock, target);
-    if (target->build.len != 0U)
-        return run_target_command(workspace, lock, target, &target->build);
-    kp_die("target '%s' has no build graph or [commands].build", target->name);
-}
-
-static int run_target_command(const KpWorkspace *workspace, const KpLock *lock,
                               const KpTarget *target, const KpStrVec *command)
 {
     char **argv = kp_calloc(command->len + 1U, sizeof(*argv));
     KpKvVec env;
-    char *prelude;
     int rc;
 
     for (size_t i = 0U; i < command->len; i++)
         argv[i] = command->items[i];
     kp_kvvec_init(&env);
-    prelude = kp_write_linker_prelude(workspace, lock);
-    add_environment(workspace, lock, target, prelude, &env);
+    add_environment(workspace, lock, target, &env);
     rc = kp_run(workspace->root, argv, env.items, env.len, NULL);
     kp_kvvec_free(&env);
-    free(prelude);
     free(argv);
     return rc;
 }
@@ -387,13 +311,12 @@ int kp_cmd_build(const KpWorkspace *workspace, const char *target_name)
     int rc;
 
     kp_load_verified_lock(workspace, &lock);
-    if (!target_has_build(target)) {
+    if (!kp_target_has_plan_graph(target)) {
         kp_lock_free(&lock);
-        kp_die("target '%s' has no build graph or [commands].build",
-               target->name);
+        kp_die("target '%s' has no build graph", target->name);
     }
     printf("kpm: build %s\n", target->name);
-    rc = run_build_target(workspace, &lock, target);
+    rc = kp_plan_build_target(workspace, &lock, target);
     kp_lock_free(&lock);
     if (rc != 0) {
         fprintf(stderr, "kpm: build failed for target '%s' (exit %d)\n",
@@ -437,13 +360,13 @@ int kp_cmd_test_matrix(const KpWorkspace *workspace)
 
         printf("\n== kpm test: %s (%s/%s/%s) ==\n", target->name,
                target->arch, target->platform, target->boot);
-        if (!target_has_build(target) || target->run.len == 0U) {
-            fprintf(stderr, "kpm: target '%s' needs build and run capability\n",
+        if (!kp_target_has_plan_graph(target) || target->run.len == 0U) {
+            fprintf(stderr, "kpm: target '%s' needs build graph and run command\n",
                     target->name);
             failures++;
             continue;
         }
-        rc = run_build_target(workspace, &lock, target);
+        rc = kp_plan_build_target(workspace, &lock, target);
         if (rc != 0) {
             fprintf(stderr, "kpm: build failed for target '%s' (exit %d)\n",
                     target->name, rc);

@@ -106,9 +106,7 @@ static void validate_workspace_lock(const KpWorkspace *workspace,
         if (strcmp(target->arch, locked->arch) != 0 ||
             strcmp(target->platform, locked->platform) != 0 ||
             strcmp(target->boot, locked->boot) != 0 ||
-            strcmp(target->config_hash, locked->config_hash) != 0 ||
-            !strvec_equal(&target->cflags, &locked->cflags) ||
-            !strvec_equal(&target->ldflags, &locked->ldflags))
+            strcmp(target->config_hash, locked->config_hash) != 0)
             kp_die("target '%s' changed since kpm.lock was written; run kpm sync --update",
                    target->name);
     }
@@ -466,10 +464,6 @@ static KpLock *build_lock(const KpWorkspace *workspace,
         target->platform = kp_strdup(source->platform);
         target->boot = kp_strdup(source->boot);
         target->config_hash = kp_strdup(source->config_hash);
-        kp_strvec_init(&target->cflags);
-        kp_strvec_init(&target->ldflags);
-        strvec_copy(&target->cflags, &source->cflags);
-        strvec_copy(&target->ldflags, &source->ldflags);
     }
     lock->package_count = workspace->package_count;
     lock->packages = kp_calloc(lock->package_count, sizeof(*lock->packages));

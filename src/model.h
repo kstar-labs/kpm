@@ -79,9 +79,6 @@ typedef struct {
     char *platform;
     char *boot;
     KpKvVec config;
-    KpStrVec cflags;
-    KpStrVec ldflags;
-    KpStrVec build;
     KpStrVec run;
     char *toolchain_cc;
     char *toolchain_ar;
@@ -150,8 +147,6 @@ typedef struct {
     char *platform;
     char *boot;
     char *config_hash;
-    KpStrVec cflags;
-    KpStrVec ldflags;
 } KpLockTarget;
 
 typedef struct {

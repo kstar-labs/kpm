@@ -18,11 +18,11 @@ workspaces need:
 - ordered link inputs, static archives and whole-archive groups;
 - multiple outputs per platform target.
 
-The target `[build]` prototype has been removed. The `[commands].build` external
-command remains as an explicit custom-build hook for targets that do not have a
-build graph. The new graph is self-contained and does not inherit target
-`[compile]` flags. The package `[build]` table below is a different mechanism
-(package build requirements), not the removed target builder.
+The target `[build]` prototype, target `[compile]` global flags and
+`[commands].build` external build hook have been removed. A target must now
+provide a build graph; `[commands]` only accepts `run`. The package `[build]`
+table below is a different mechanism (package build requirements), not the
+removed target builder.
 
 ## Terms
 
@@ -113,12 +113,10 @@ Rules:
   output.
 - Object paths are target-scoped: `build/obj/<target>/<group>/<source>.o`.
   Targets therefore do not overwrite each other's objects.
-- A target may have both `[commands]` data and the new graph; when the graph is
-  present, `kpm plan` and `kpm build` use it. `[commands].build` is the external
-  fallback for targets without a graph. A target `[build]` section is rejected.
+- A target must have the build graph; `[commands]` only supplies `run`.
+  `[commands].build`, target `[build]` and target `[compile]` are rejected.
 - Target config hashing includes compile profiles, compile groups, archives and
-  link targets. The legacy `[compile]` flags are still hashed for old build
-  compatibility, but the new plan does not use them.
+  link targets.
 
 ## Package build requirements
 
@@ -178,9 +176,8 @@ literal `$`.
 
 - package `build_cflags` (in addition to existing package metadata, generator,
   include list, artifacts, dependencies and manifest hash);
-- the target build-graph hash: target identity, legacy `[compile]`, compile
-  profiles, compile groups, archives and link targets, via the target config
-  hash;
+- the target build-graph hash: target identity, compile profiles, compile
+  groups, archives and link targets, via the target config hash;
 - it does not record generated compile/link command lines.
 
 `kpm plan` requires a synced lock and validates the target hash. The plan is a
@@ -206,8 +203,8 @@ and are not part of the lock.
 
 ## kt-demo migration
 
-`kt-demo` now carries the new graph in both target files while retaining its old
-`[commands]` Makefile path. Its main target models:
+`kt-demo` target files carry the new graph; direct `make` and `run.sh` remain
+out-of-band project scripts. Its main target models:
 
 - compile groups for `kb`, `kt`, `km`, `ks`, the kernel/ports/arch sources,
   vendored `lwext4`, the embedded user ELF assembly, the user image, and the link
@@ -219,9 +216,9 @@ and are not part of the lock.
 
 Its high target models the high-VMA `kb` + `high_smoke` compile groups and
 `build/high-smoke.bin` link target. `kpm build` now executes the build graph for
-both targets; direct `make` remains available through the old `[commands]`
-Makefile path. Generated plan commands were also executed and booted under QEMU,
-and `kpm test-matrix` passes.
+both targets. Direct `make` remains available as an out-of-band Makefile path,
+not through target build commands. Generated plan commands were also executed and
+booted under QEMU, and `kpm test-matrix` passes.
 
 ## Executor
 

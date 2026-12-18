@@ -179,9 +179,6 @@ static const char *const dependency_keys[] = {
 static const char *const target_keys[] = {
     "name", "arch", "platform", "boot", NULL
 };
-static const char *const compile_keys[] = {
-    "cflags", "ldflags", NULL
-};
 static const char *const toolchain_keys[] = {
     "cc", "ar", "objcopy", NULL
 };
@@ -201,7 +198,7 @@ static const char *const package_build_keys[] = {
     "cflags", NULL
 };
 static const char *const command_keys[] = {
-    "build", "run", NULL
+    "run", NULL
 };
 static const char *const workspace_keys[] = {
     "name", "default_target", "targets", "vendor", "registry", NULL
@@ -253,9 +250,6 @@ static void validate_target_schema(const TomlDoc *doc, const char *file)
             continue;
         if (strcmp(entry->section, "target") == 0) {
             if (!key_in_list(target_keys, entry->key))
-                reject_unknown_key(file, entry);
-        } else if (strcmp(entry->section, "compile") == 0) {
-            if (!key_in_list(compile_keys, entry->key))
                 reject_unknown_key(file, entry);
         } else if (strcmp(entry->section, "commands") == 0) {
             if (!key_in_list(command_keys, entry->key))
@@ -470,10 +464,6 @@ char *kp_target_config_hash(const KpTarget *target)
         kp_str_puts(&key, target->config.items[i].key);
         hash_field(&buffer, key.data, target->config.items[i].value);
     }
-    for (size_t i = 0U; i < target->cflags.len; i++)
-        hash_field(&buffer, "cflags", target->cflags.items[i]);
-    for (size_t i = 0U; i < target->ldflags.len; i++)
-        hash_field(&buffer, "ldflags", target->ldflags.items[i]);
     for (size_t i = 0U; i < target->compile_profile_count; i++) {
         const KpCompileProfile *profile = &target->compile_profiles[i];
 
@@ -576,9 +566,6 @@ static void target_free(KpTarget *target)
     free(target->config_hash);
     free(target->source_path);
     kp_kvvec_free(&target->config);
-    kp_strvec_free(&target->cflags);
-    kp_strvec_free(&target->ldflags);
-    kp_strvec_free(&target->build);
     kp_strvec_free(&target->run);
     free(target->toolchain_cc);
     free(target->toolchain_ar);
@@ -607,9 +594,6 @@ static void target_load_file(const char *workspace_root, const char *relative,
 
     memset(target, 0, sizeof(*target));
     kp_kvvec_init(&target->config);
-    kp_strvec_init(&target->cflags);
-    kp_strvec_init(&target->ldflags);
-    kp_strvec_init(&target->build);
     kp_strvec_init(&target->run);
     if (toml_parse_file(path, &doc, error, sizeof(error)) != 0)
         kp_die("%s", error);
@@ -624,7 +608,6 @@ static void target_load_file(const char *workspace_root, const char *relative,
     if (target->arch[0] == '\0' || target->platform[0] == '\0' ||
         target->boot[0] == '\0')
         die_at(path, "target arch/platform/boot must not be empty");
-    require_table(&doc, path, "compile", false);
     require_table(&doc, path, "commands", false);
     require_table(&doc, path, "config", false);
     require_table(&doc, path, "toolchain", false);
@@ -632,12 +615,6 @@ static void target_load_file(const char *workspace_root, const char *relative,
     require_array_table(&doc, path, "compile_group", false);
     require_array_table(&doc, path, "archive", false);
     require_array_table(&doc, path, "link_target", false);
-    read_string_array(&doc, path, "compile", -1, "cflags", false, true,
-                      &target->cflags);
-    read_string_array(&doc, path, "compile", -1, "ldflags", false, true,
-                      &target->ldflags);
-    read_string_array(&doc, path, "commands", -1, "build", false, false,
-                      &target->build);
     read_string_array(&doc, path, "commands", -1, "run", false, false,
                       &target->run);
     target->toolchain_cc = kp_strdup("cc");
@@ -1369,8 +1346,6 @@ static void lock_target_free(KpLockTarget *target)
     free(target->platform);
     free(target->boot);
     free(target->config_hash);
-    kp_strvec_free(&target->cflags);
-    kp_strvec_free(&target->ldflags);
     memset(target, 0, sizeof(*target));
 }
 
@@ -1443,18 +1418,12 @@ static void lock_load_target(TomlDoc *doc, const char *file, size_t index,
 {
     int idx = (int)index;
 
-    kp_strvec_init(&target->cflags);
-    kp_strvec_init(&target->ldflags);
     target->name = kp_strdup(want_string(doc, file, "target", idx, "name"));
     target->arch = kp_strdup(want_string(doc, file, "target", idx, "arch"));
     target->platform = kp_strdup(want_string(doc, file, "target", idx, "platform"));
     target->boot = kp_strdup(want_string(doc, file, "target", idx, "boot"));
     target->config_hash = kp_strdup(
         want_string(doc, file, "target", idx, "config_hash"));
-    read_string_array(doc, file, "target", idx, "cflags", true, true,
-                      &target->cflags);
-    read_string_array(doc, file, "target", idx, "ldflags", true, true,
-                      &target->ldflags);
     if (!kp_valid_name(target->name) || !is_sha256_hex(target->config_hash))
         die_at(file, "invalid target entry '%s'", target->name);
 }
@@ -1633,8 +1602,6 @@ void kp_lock_write(const KpWorkspace *workspace, const KpLock *lock)
         write_string_field(&out, "platform", target->platform);
         write_string_field(&out, "boot", target->boot);
         write_string_field(&out, "config_hash", target->config_hash);
-        write_string_array_field(&out, "cflags", &target->cflags);
-        write_string_array_field(&out, "ldflags", &target->ldflags);
     }
     for (size_t i = 0U; i < lock->package_count; i++) {
         const KpLockPackage *package = &lock->packages[i];

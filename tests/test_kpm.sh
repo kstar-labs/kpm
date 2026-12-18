@@ -134,7 +134,14 @@ EOF
 
 write_targets() {
     ws="$1"
-    mkdir -p "$ws/targets"
+    mkdir -p "$ws/targets" "$ws/src"
+    cat > "$ws/src/main.c" <<'EOF'
+void _start(void)
+{
+    for (;;) {
+    }
+}
+EOF
     cat > "$ws/targets/native.toml" <<'EOF'
 [target]
 name = "native"
@@ -145,12 +152,27 @@ boot = "none"
 [config]
 MODE = "native"
 
-[compile]
-cflags = ["-Os"]
-ldflags = []
+[toolchain]
+cc = "cc"
+objcopy = "objcopy"
+
+[[compile_profile]]
+name = "base"
+cflags = ["-std=gnu11", "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-pic", "-fno-pie", "-nostdlib", "-mno-red-zone", "-mno-mmx", "-mno-sse", "-mno-sse2", "-mno-80387", "-nostdinc"]
+
+[[compile_group]]
+name = "main"
+sources = ["src/main.c"]
+profile = "base"
+
+[[link_target]]
+name = "app"
+inputs = ["main"]
+ldflags = ["-nostdlib", "-nostartfiles", "-nodefaultlibs", "-no-pie", "-Wl,-e,_start"]
+output = "build/app.native"
+format = "elf"
 
 [commands]
-build = ["sh", "build.sh"]
 run = ["sh", "run.sh"]
 EOF
     cat > "$ws/targets/alt.toml" <<'EOF'
@@ -163,67 +185,35 @@ boot = "none"
 [config]
 MODE = "alt"
 
-[compile]
-cflags = ["-O2"]
-ldflags = []
+[toolchain]
+cc = "cc"
+objcopy = "objcopy"
+
+[[compile_profile]]
+name = "base"
+cflags = ["-std=gnu11", "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-pic", "-fno-pie", "-nostdlib", "-mno-red-zone", "-mno-mmx", "-mno-sse", "-mno-sse2", "-mno-80387", "-nostdinc"]
+
+[[compile_group]]
+name = "main"
+sources = ["src/main.c"]
+profile = "base"
+
+[[link_target]]
+name = "app"
+inputs = ["main"]
+ldflags = ["-nostdlib", "-nostartfiles", "-nodefaultlibs", "-no-pie", "-Wl,-e,_start"]
+output = "build/app.alt"
+format = "elf"
 
 [commands]
-build = ["sh", "build.sh"]
 run = ["sh", "run.sh"]
-EOF
-    cat > "$ws/build.sh" <<'EOF'
-#!/bin/sh
-set -eu
-[ -n "${MODE:-}" ]
-[ -n "${KPM_TARGET:-}" ]
-[ -n "${KPM_INCLUDE_DIRS:-}" ]
-case "$MODE" in
-    native) [ "$KPM_CFLAGS" = "-Os" ] ;;
-    alt) [ "$KPM_CFLAGS" = "-O2" ] ;;
-    *) exit 1 ;;
-esac
-incs=""
-old_ifs=$IFS
-IFS=:
-for d in $KPM_INCLUDE_DIRS; do
-    [ -d "$d" ] || exit 1
-    incs="$incs -I$d"
-done
-IFS=$old_ifs
-cc $KPM_CFLAGS $incs -x c - -o "build-test.$MODE" <<'SOURCE'
-#include "b.h"
-int main(void) { return LIBB == 2 ? 0 : 1; }
-SOURCE
-./"build-test.$MODE"
-
-# Verify that the kpm-generated prelude makes INCLUDE "b.ld" resolvable.
-[ -n "${KPM_LINK_PRELUDE:-}" ]
-[ -f "$KPM_LINK_PRELUDE" ]
-cat > itest.c <<'ITEST'
-__attribute__((section(".testfrag"))) int marker = 1;
-void _start(void) { for (;;) {} }
-ITEST
-cat > itest.ld <<'ITEST_LD'
-ENTRY(_start)
-SECTIONS {
-    . = 0x10000;
-    INCLUDE "b.ld"
-    .text : { *(.text*) }
-    .rodata : { *(.rodata*) }
-    .data : { *(.data*) }
-}
-ITEST_LD
-cc -c -ffreestanding $KPM_CFLAGS itest.c -o itest.o
-cc -nostdlib -nostartfiles -nodefaultlibs -no-pie $KPM_LDFLAGS \
-    -Wl,-T,itest.ld itest.o -o itest
-test -f itest
-
-printf 'build:%s:%s:%s\n' "$KPM_TARGET" "$MODE" "$KPM_CFLAGS" > "built.$MODE.$KPM_TARGET"
 EOF
     cat > "$ws/run.sh" <<'EOF'
 #!/bin/sh
 set -eu
-[ "$(cat "built.$MODE.$KPM_TARGET")" = "build:$KPM_TARGET:$MODE:$KPM_CFLAGS" ]
+[ -n "${MODE:-}" ]
+[ -n "${KPM_TARGET:-}" ]
+test -s "build/app.$MODE"
 printf 'run:%s:%s\n' "$KPM_TARGET" "$MODE" > "ran.$MODE.$KPM_TARGET"
 EOF
 }
@@ -399,10 +389,6 @@ arch = "x86_64"
 platform = "qemu-q35"
 boot = "multiboot1"
 
-[compile]
-cflags = []
-ldflags = []
-
 [build]
 compiler = "cc"
 sources = ["src"]
@@ -421,6 +407,64 @@ EOF
 expect_fail "target with [build]" sh -c "cd '$TMP/builtin-ws' && '$KPM' sync"
 grep -q 'unsupported section \[build\]' "$TMP/out" || \
     fail "target [build] wrong error"
+
+say "target [compile] is rejected"
+rm -rf "$TMP/compile-ws"
+mkdir -p "$TMP/compile-ws/targets"
+cat > "$TMP/compile-ws/targets/compile.toml" <<'EOF'
+[target]
+name = "compile"
+arch = "x86_64"
+platform = "test"
+boot = "none"
+
+[compile]
+cflags = ["-O2"]
+
+[commands]
+run = ["true"]
+EOF
+cat > "$TMP/compile-ws/kpm.toml" <<'EOF'
+[workspace]
+name = "compilews"
+default_target = "compile"
+targets = ["targets/compile.toml"]
+
+[[package]]
+name = "liba"
+source = "path:../pkgs/liba"
+EOF
+expect_fail "target [compile]" sh -c "cd '$TMP/compile-ws' && '$KPM' sync"
+grep -q 'unsupported section \[compile\]' "$TMP/out" || \
+    fail "target [compile] wrong error"
+
+say "target [commands].build is rejected"
+rm -rf "$TMP/external-build-ws"
+mkdir -p "$TMP/external-build-ws/targets"
+cat > "$TMP/external-build-ws/targets/external.toml" <<'EOF'
+[target]
+name = "external"
+arch = "x86_64"
+platform = "test"
+boot = "none"
+
+[commands]
+build = ["make"]
+run = ["true"]
+EOF
+cat > "$TMP/external-build-ws/kpm.toml" <<'EOF'
+[workspace]
+name = "externalws"
+default_target = "external"
+targets = ["targets/external.toml"]
+
+[[package]]
+name = "liba"
+source = "path:../pkgs/liba"
+EOF
+expect_fail "target [commands].build" sh -c "cd '$TMP/external-build-ws' && '$KPM' sync"
+grep -q 'unsupported key \[commands\].build' "$TMP/out" || \
+    fail "target [commands].build wrong error"
 
 say "plan prints per-group compile flags and multiple link outputs"
 rm -rf "$TMP/plan-ws"
@@ -656,7 +700,7 @@ output = "build/app"
 format = "elf"
 
 [commands]
-build = ["sh", "-c", "exit 1"]
+run = ["true"]
 EOF
 cat > "$TMP/exec-ws/src/main.c" <<'EOF'
 void _start(void)
@@ -723,13 +767,13 @@ test ! -e "$TMP/badbuild-ws/kpm.lock" || fail "bad package unexpectedly produced
 
 say "build and run selected target"
 (cd "$TMP/ws" && "$KPM" build --target native)
-test -f "$TMP/ws/built.native.native" || fail "build marker missing"
+test -s "$TMP/ws/build/app.native" || fail "native build output missing"
 (cd "$TMP/ws" && "$KPM" run --target native)
 test -f "$TMP/ws/ran.native.native" || fail "run marker missing"
 
 say "test-matrix exercises every target"
 (cd "$TMP/ws" && "$KPM" test-matrix)
-test -f "$TMP/ws/built.alt.alt" || fail "alt build marker missing"
+test -s "$TMP/ws/build/app.alt" || fail "alt build output missing"
 test -f "$TMP/ws/ran.alt.alt" || fail "alt run marker missing"
 
 say "doctor detects a corrupted vendor artifact"
