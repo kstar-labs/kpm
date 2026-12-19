@@ -123,6 +123,7 @@ make                 # 生成 build/kpm
 make test            # 构建并运行集成测试
 make install         # 默认安装 kpm 和 bash 补全到 /usr/local
 make install PREFIX=$HOME/.local
+make deb             # 生成可直接分享安装的 .deb 到 build/
 make clean
 ```
 
@@ -130,6 +131,19 @@ make clean
 
 - `$(PREFIX)/bin/kpm`
 - `$(PREFIX)/share/bash-completion/completions/kpm`
+
+`make deb` 使用 `dpkg-deb` 在 `build/` 下生成可直接分享的包，例如：
+
+```sh
+make deb
+# build/kpm_0.1.0_amd64.deb
+
+sudo apt install ./build/kpm_0.1.0_amd64.deb
+```
+
+该包安装到 `/usr/bin/kpm` 和
+`/usr/share/bash-completion/completions/kpm`。朋友安装时由 `apt` 解析
+`git`、`curl`、`ca-certificates` 等依赖，不需要自己编译 `kpm`。
 
 所有 C 文件使用 `-std=c11 -Wall -Wextra -Wpedantic -Werror` 编译；不依赖 libc 之外的第三方库。`sync` / `build` / `run` 不访问网络；`list` / `explain` 通过外部 `curl` 读取 registry。
 
