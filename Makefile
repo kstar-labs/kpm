@@ -67,7 +67,7 @@ deb: $(BIN)
 		echo "Priority: optional"; \
 		echo "Architecture: $(DEB_ARCH)"; \
 		echo "Maintainer: pengzechen <pengzechen@users.noreply.github.com>"; \
-		echo "Homepage: https://github.com/pengzechen/kpm"; \
+		echo "Homepage: https://github.com/kstar-labs/kpm"; \
 		echo "Depends: libc6, git, curl, ca-certificates"; \
 		echo "Recommends: qemu-system-x86, sudo"; \
 		echo "Description: workspace and package manager for k* kernel libraries"; \

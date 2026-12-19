@@ -210,7 +210,7 @@ name = "kt"
 version = "0.1.0"
 license = "MIT"
 contract = "kt-host-1"
-repository = "https://github.com/pengzechen/task-lab"
+repository = "https://github.com/kstar-labs/kt"
 include = ["include"]
 
 [generate]
@@ -233,7 +233,7 @@ to = "include/kt.h"
 # km
 version = "0.3.0"
 contract = "km-host-1"
-repository = "https://github.com/pengzechen/mem-lab"
+repository = "https://github.com/kstar-labs/km"
 
 [generate]
 argv = ["make", "single-header"]
@@ -248,7 +248,7 @@ to = "include/km.h"
 # ks
 version = "0.3.0"
 contract = "ks-host-1"
-repository = "https://github.com/pengzechen/ks-lab"
+repository = "https://github.com/kstar-labs/ks"
 
 [generate]
 argv = ["make", "single-header"]
@@ -328,15 +328,15 @@ registry = "https://example.invalid/kpm"
 
 [[package]]
 name = "kt"
-source = "path:../../task-lab"
+source = "path:../../kt"
 
 [[package]]
 name = "km"
-source = "path:../../mem-lab"
+source = "path:../../km"
 
 [[package]]
 name = "ks"
-source = "path:../../ks-lab"
+source = "path:../../ks"
 ```
 
 `source` 支持两种形式：
@@ -502,8 +502,8 @@ name = "kt"
 version = "0.1.0"
 license = "MIT"
 contract = "kt-host-1"
-repository = "https://github.com/pengzechen/task-lab"
-source = "path:../../task-lab"
+repository = "https://github.com/kstar-labs/kt"
+source = "path:../../kt"
 source_commit = "96895b74…"
 source_dirty = false
 generator = ["make", "single-header"]
@@ -760,7 +760,7 @@ workspace kt-demo
 kpm 本身不硬编码包名或目录布局；当前已经按下面的方式接入了 k* 生态：
 
 - `ktypes` 仓库根目录有 `kpackage.toml`：它是没有生成器步骤的 header-only
-  包，直接发布 `include/ktypes.h`；`task-lab`、`mem-lab`、`ks-lab` 的
+  包，直接发布 `include/ktypes.h`；`kt`、`km`、`ks` 的
   `kpackage.toml` 都声明依赖它；
 - `kt-demo` 根目录有 `kpm.toml`，`targets/x86_64-qemu-q35-multiboot1.toml`
   是当前 target；`kpm.lock` 提交入库，`.kpm/vendor/` 由 `kpm sync` 生成且不入库；
