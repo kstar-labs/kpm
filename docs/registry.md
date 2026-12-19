@@ -57,17 +57,17 @@ registry_version = 1
 
 [[package]]
 name = "kb"
-version = "0.2.0"
-summary = "x86_64 early boot and platform handoff library."
-description = "Longer explanation shown by kpm explain."
+version = "0.4.0"
+summary = "Early boot, platform handoff, CPU bring-up and power control library."
+description = "Multiboot1, raw ARM64 Image, and RISC-V SBI entry; boot info v1; early debug; AP bring-up; reset/poweroff; linker fragments."
 license = "MIT"
 contract = "kb-1"
 repository = "https://cxc.net.cn/kpm/git/kb.git"
-arch = ["x86_64"]
-platform = ["qemu-q35"]
-boot = ["multiboot1"]
+arch = ["x86_64", "aarch64", "riscv64"]
+platform = ["qemu-q35", "qemu-virt"]
+boot = ["multiboot1", "arm64-image", "sbi"]
 dependencies = ["ktypes ^0.1"]
-artifacts = ["include/kb.h", "linker/kb_boot.ld"]
+artifacts = ["include/kb.h", "linker/kb_boot.ld", "linker/kb_boot_aarch64.ld", "linker/kb_boot_riscv64.ld"]
 ```
 
 必需字段是 `name`、`version`、`summary`、`license`、`contract`、
