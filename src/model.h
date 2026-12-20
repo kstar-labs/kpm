@@ -193,7 +193,9 @@ bool kp_package_supports_target(const KpPackageSpec *package,
                                 const KpTarget *target);
 bool kp_valid_name(const char *name);
 bool kp_valid_semver(const char *version);
+int kp_semver_compare(const char *a, const char *b);
 bool kp_semver_satisfies(const char *version, const char *constraint);
+bool kp_valid_constraint(const char *constraint);
 
 void kp_lock_load(const KpWorkspace *workspace, KpLock *lock);
 void kp_lock_free(KpLock *lock);

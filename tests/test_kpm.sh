@@ -173,6 +173,61 @@ EOF
     git_commit "$repo"
 }
 
+write_versioned_pkg_version() {
+    repo="$1"
+    name="$2"
+    version="$3"
+    dep="$4"
+    mkdir -p "$repo/include"
+    printf '/* %s %s */\n' "$name" "$version" > "$repo/include/$name.h"
+    {
+        cat <<EOF
+[package]
+name = "$name"
+version = "$version"
+license = "MIT"
+contract = "$name-abi-1"
+repository = "https://example.invalid/$name"
+include = ["include"]
+
+[support]
+arch = ["any"]
+platform = ["any"]
+
+[[artifact]]
+from = "include/$name.h"
+to = "include/$name.h"
+EOF
+        if [ -n "$dep" ]; then
+            dep_name=${dep%%:*}
+            dep_version=${dep#*:}
+            cat <<EOF
+
+[[dependency]]
+name = "$dep_name"
+version = "$dep_version"
+EOF
+        fi
+    } > "$repo/kpackage.toml"
+}
+
+make_versioned_pkg() {
+    repo="$1"
+    name="$2"
+    version_a="$3"
+    dep_a="$4"
+    version_b="$5"
+    dep_b="$6"
+
+    make_repo "$repo"
+    write_versioned_pkg_version "$repo" "$name" "$version_a" "$dep_a"
+    git_commit "$repo"
+    git -C "$repo" tag "v$version_a"
+    write_versioned_pkg_version "$repo" "$name" "$version_b" "$dep_b"
+    git_commit "$repo"
+    git -C "$repo" tag "v$version_b"
+}
+
 write_targets() {
     ws="$1"
     mkdir -p "$ws/targets" "$ws/src"
@@ -315,9 +370,63 @@ source = "path:$TMP/pkgs/libf"
 EOF
 }
 
+write_mv_workspace() {
+    ws="$1"
+    mkdir -p "$ws"
+    write_targets "$ws"
+    cat > "$ws/kpm.toml" <<EOF
+[workspace]
+name = "mvws"
+default_target = "native"
+targets = ["targets/native.toml", "targets/alt.toml"]
+registry = "file://$TMP/registry-mv"
+EOF
+}
+
 say "build fixtures"
 make_liba "$TMP/pkgs/liba"
 make_libb "$TMP/pkgs/libb"
+make_versioned_pkg "$TMP/pkgs/libv" libv 0.1.0 "" 0.2.0 ""
+make_versioned_pkg "$TMP/pkgs/libtop" libtop 0.1.0 "libv:^0.1" \
+    0.2.0 "libv:^0.2"
+make_repo "$TMP/pkgs/libgen"
+mkdir -p "$TMP/pkgs/libgen/include"
+cat > "$TMP/pkgs/libgen/kpackage.toml" <<'EOF'
+[package]
+name = "libgen"
+version = "0.1.0"
+license = "MIT"
+contract = "libgen-abi-1"
+repository = "https://example.invalid/libgen"
+include = ["include"]
+
+[generate]
+argv = ["sh", "gen.sh"]
+version = "0.1.0"
+
+[support]
+arch = ["any"]
+platform = ["any"]
+
+[[artifact]]
+from = "build/generated.h"
+to = "include/libgen.h"
+
+[[dependency]]
+name = "libv"
+version = "^0.2"
+EOF
+cat > "$TMP/pkgs/libgen/gen.sh" <<'EOF'
+set -eu
+mkdir -p build
+{
+    echo "/* generated from libv */"
+    cat ../libv/include/libv.h
+} > build/generated.h
+EOF
+touch "$TMP/pkgs/libgen/include/.keep"
+git_commit "$TMP/pkgs/libgen"
+git -C "$TMP/pkgs/libgen" tag v0.1.0
 mkdir -p "$TMP/registry"
 cat > "$TMP/registry/index.toml" <<'EOF'
 registry_version = 1
@@ -349,6 +458,80 @@ platform = ["any"]
 boot = []
 dependencies = ["liba ^0.1"]
 artifacts = ["include/b.h", "linker/b.ld"]
+EOF
+mkdir -p "$TMP/registry-mv"
+cat > "$TMP/registry-mv/index.toml" <<EOF
+registry_version = 1
+
+[[package]]
+name = "libv"
+version = "0.2.0"
+summary = "Versioned fixture library."
+license = "MIT"
+contract = "libv-abi-1"
+repository = "file://$TMP/pkgs/libv"
+ref = "v0.2.0"
+arch = ["any"]
+platform = ["any"]
+boot = []
+dependencies = []
+artifacts = ["include/libv.h"]
+
+[[package]]
+name = "libv"
+version = "0.1.0"
+summary = "Versioned fixture library."
+license = "MIT"
+contract = "libv-abi-1"
+repository = "file://$TMP/pkgs/libv"
+ref = "v0.1.0"
+arch = ["any"]
+platform = ["any"]
+boot = []
+dependencies = []
+artifacts = ["include/libv.h"]
+
+[[package]]
+name = "libtop"
+version = "0.2.0"
+summary = "Versioned fixture consumer."
+license = "MIT"
+contract = "libtop-abi-1"
+repository = "file://$TMP/pkgs/libtop"
+ref = "v0.2.0"
+arch = ["any"]
+platform = ["any"]
+boot = []
+dependencies = ["libv ^0.2"]
+artifacts = ["include/libtop.h"]
+
+[[package]]
+name = "libtop"
+version = "0.1.0"
+summary = "Versioned fixture consumer."
+license = "MIT"
+contract = "libtop-abi-1"
+repository = "file://$TMP/pkgs/libtop"
+ref = "v0.1.0"
+arch = ["any"]
+platform = ["any"]
+boot = []
+dependencies = ["libv ^0.1"]
+artifacts = ["include/libtop.h"]
+
+[[package]]
+name = "libgen"
+version = "0.1.0"
+summary = "Generated fixture consumer."
+license = "MIT"
+contract = "libgen-abi-1"
+repository = "file://$TMP/pkgs/libgen"
+ref = "v0.1.0"
+arch = ["any"]
+platform = ["any"]
+boot = []
+dependencies = ["libv ^0.2"]
+artifacts = ["include/libgen.h"]
 EOF
 write_workspace "$TMP/ws" "path:../pkgs/liba" "path:../pkgs/libb"
 
@@ -393,6 +576,108 @@ EOF
 if ! diff -u "$TMP/tree-format.expected" "$TMP/tree-format.out"; then
     fail "tree rendering is incorrect"
 fi
+
+say "multi-version registry lists the highest version by default"
+write_mv_workspace "$TMP/mv-ws"
+(cd "$TMP/mv-ws" && "$KPM" list) > "$TMP/mv-list.out"
+grep -q '^libtop  *0\.2\.0  *Versioned fixture consumer\.' "$TMP/mv-list.out" || \
+    fail "multi-version list misses libtop highest"
+grep -q '^libv  *0\.2\.0  *Versioned fixture library\.' "$TMP/mv-list.out" || \
+    fail "multi-version list misses libv highest"
+if grep -q '^libv  *0\.1\.0  ' "$TMP/mv-list.out"; then
+    fail "multi-version list shows a non-highest version by default"
+fi
+(cd "$TMP/mv-ws" && "$KPM" list --all) > "$TMP/mv-list-all.out"
+grep -q '^libtop  *0\.2\.0  ' "$TMP/mv-list-all.out" || \
+    fail "list --all misses libtop 0.2.0"
+grep -q '^libtop  *0\.1\.0  ' "$TMP/mv-list-all.out" || \
+    fail "list --all misses libtop 0.1.0"
+grep -q '^libv  *0\.2\.0  ' "$TMP/mv-list-all.out" || \
+    fail "list --all misses libv 0.2.0"
+grep -q '^libv  *0\.1\.0  ' "$TMP/mv-list-all.out" || \
+    fail "list --all misses libv 0.1.0"
+
+(cd "$TMP/mv-ws" && "$KPM" info libv) > "$TMP/mv-info.out"
+grep -q '^libv 0\.2\.0$' "$TMP/mv-info.out" || \
+    fail "info default misses highest version"
+grep -q '^  ref: v0\.2\.0$' "$TMP/mv-info.out" || fail "info misses ref"
+if grep -q '^libv 0\.1\.0$' "$TMP/mv-info.out"; then
+    fail "info default shows an older version"
+fi
+(cd "$TMP/mv-ws" && "$KPM" info libv --all) > "$TMP/mv-info-all.out"
+grep -q '^libv 0\.2\.0$' "$TMP/mv-info-all.out" || \
+    fail "info --all misses libv 0.2.0"
+grep -q '^libv 0\.1\.0$' "$TMP/mv-info-all.out" || \
+    fail "info --all misses libv 0.1.0"
+(cd "$TMP/mv-ws" && "$KPM" info libv@0.1.0) > "$TMP/mv-info-old.out"
+grep -q '^libv 0\.1\.0$' "$TMP/mv-info-old.out" || \
+    fail "info NAME@VERSION misses libv 0.1.0"
+if grep -q '^libv 0\.2\.0$' "$TMP/mv-info-old.out"; then
+    fail "info NAME@VERSION showed the wrong version"
+fi
+
+say "add selects versions and updates existing packages"
+(cd "$TMP/mv-ws" && "$KPM" add libv) > "$TMP/mv-add.out"
+grep -q 'kpm: added libv' "$TMP/mv-add.out" || fail "add did not report libv"
+grep -q 'source = "git:file://.*#v0\.2\.0"' "$TMP/mv-ws/kpm.toml" || \
+    fail "add did not pin highest version"
+(cd "$TMP/mv-ws" && "$KPM" sync) > "$TMP/mv-sync.out"
+grep -q 'libv 0\.2\.0' "$TMP/mv-ws/.kpm/vendor/libv/include/libv.h" || \
+    fail "sync did not materialize libv 0.2.0"
+(cd "$TMP/mv-ws" && "$KPM" add libv@0.1.0) > "$TMP/mv-update.out"
+grep -q 'kpm: updated libv' "$TMP/mv-update.out" || \
+    fail "add did not update existing libv"
+test "$(grep -c 'name = "libv"' "$TMP/mv-ws/kpm.toml")" -eq 1 || \
+    fail "version update duplicated the package entry"
+grep -q 'source = "git:file://.*#v0\.1\.0"' "$TMP/mv-ws/kpm.toml" || \
+    fail "version update did not rewrite the source"
+(cd "$TMP/mv-ws" && "$KPM" sync --update) > "$TMP/mv-update-sync.out"
+grep -q 'libv 0\.1\.0' "$TMP/mv-ws/.kpm/vendor/libv/include/libv.h" || \
+    fail "sync did not materialize updated libv 0.1.0"
+
+say "add resolves multi-version dependencies and version constraints"
+write_mv_workspace "$TMP/mv-dep-ws"
+(cd "$TMP/mv-dep-ws" && "$KPM" add libtop) > "$TMP/mv-dep-add.out"
+grep -q 'name = "libtop"' "$TMP/mv-dep-ws/kpm.toml" || fail "dependency add misses libtop"
+grep -q 'name = "libv"' "$TMP/mv-dep-ws/kpm.toml" || fail "dependency add misses libv"
+grep -q 'source = "git:file://.*libtop#v0\.2\.0"' "$TMP/mv-dep-ws/kpm.toml" || \
+    fail "libtop did not select 0.2.0"
+grep -q 'source = "git:file://.*libv#v0\.2\.0"' "$TMP/mv-dep-ws/kpm.toml" || \
+    fail "libtop dependency did not select libv 0.2.0"
+(cd "$TMP/mv-dep-ws" && "$KPM" sync) > "$TMP/mv-dep-sync.out"
+grep -q 'libtop 0\.2\.0' "$TMP/mv-dep-ws/.kpm/vendor/libtop/include/libtop.h" || \
+    fail "libtop 0.2.0 was not materialized"
+grep -q 'libv 0\.2\.0' "$TMP/mv-dep-ws/.kpm/vendor/libv/include/libv.h" || \
+    fail "libv 0.2.0 dependency was not materialized"
+
+write_mv_workspace "$TMP/mv-low-ws"
+(cd "$TMP/mv-low-ws" && "$KPM" add libtop@0.1.0) > "$TMP/mv-low-add.out"
+grep -q 'source = "git:file://.*libtop#v0\.1\.0"' "$TMP/mv-low-ws/kpm.toml" || \
+    fail "explicit libtop version was not selected"
+grep -q 'source = "git:file://.*libv#v0\.1\.0"' "$TMP/mv-low-ws/kpm.toml" || \
+    fail "old libtop dependency did not select libv 0.1.0"
+
+write_mv_workspace "$TMP/mv-constraint-ws"
+(cd "$TMP/mv-constraint-ws" && "$KPM" add libv --version '^0.1') > "$TMP/mv-constraint.out"
+grep -q 'source = "git:file://.*libv#v0\.1\.0"' "$TMP/mv-constraint-ws/kpm.toml" || \
+    fail "add --version constraint did not select matching version"
+
+say "sync acquires dependency sources before generators"
+write_mv_workspace "$TMP/mv-gen-ws"
+(cd "$TMP/mv-gen-ws" && "$KPM" add libgen) > "$TMP/mv-gen-add.out"
+grep -q 'source = "git:file://.*libgen#v0\.1\.0"' "$TMP/mv-gen-ws/kpm.toml" || \
+    fail "generator consumer version was not selected"
+grep -q 'source = "git:file://.*libv#v0\.2\.0"' "$TMP/mv-gen-ws/kpm.toml" || \
+    fail "generator consumer dependency was not selected"
+line_gen=$(grep -n 'name = "libgen"' "$TMP/mv-gen-ws/kpm.toml" | cut -d: -f1)
+line_v=$(grep -n 'name = "libv"' "$TMP/mv-gen-ws/kpm.toml" | cut -d: -f1)
+test "$line_gen" -lt "$line_v" || \
+    fail "generator consumer should precede its dependency in the fixture"
+(cd "$TMP/mv-gen-ws" && "$KPM" sync) > "$TMP/mv-gen-sync.out"
+test -f "$TMP/mv-gen-ws/.kpm/vendor/libgen/include/libgen.h" || \
+    fail "generator did not produce libgen artifact"
+grep -q 'libv 0\.2\.0' "$TMP/mv-gen-ws/.kpm/vendor/libgen/include/libgen.h" || \
+    fail "generator could not read the dependency source"
 
 say "list and explain read the registry"
 (cd "$TMP/ws" && "$KPM" list) > "$TMP/list.out"
@@ -1140,6 +1425,14 @@ EOF
     comp_out 2 kpm sync -- > "$TMP/comp-sync.out"
     grep -Fxq -- '--update' "$TMP/comp-sync.out" || fail "completion misses --update"
     grep -Fxq -- '--allow-dirty' "$TMP/comp-sync.out" || fail "completion misses --allow-dirty"
+    comp_out 2 kpm add -- > "$TMP/comp-add.out"
+    grep -Fxq -- '--version' "$TMP/comp-add.out" || fail "completion misses add --version"
+    grep -Fxq -- '--source' "$TMP/comp-add.out" || fail "completion misses add --source"
+    grep -Fxq -- '--no-deps' "$TMP/comp-add.out" || fail "completion misses add --no-deps"
+    comp_out 2 kpm list -- > "$TMP/comp-list.out"
+    grep -Fxq -- '--all' "$TMP/comp-list.out" || fail "completion misses list --all"
+    comp_out 2 kpm explain -- > "$TMP/comp-explain.out"
+    grep -Fxq -- '--all' "$TMP/comp-explain.out" || fail "completion misses explain --all"
     comp_out 3 kpm build --target "" > "$TMP/comp-targets.out"
     grep -Fxq 'native' "$TMP/comp-targets.out" || fail "completion misses native target"
     grep -Fxq 'alt' "$TMP/comp-targets.out" || fail "completion misses alt target"

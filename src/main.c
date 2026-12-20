@@ -26,9 +26,9 @@ static void print_usage(FILE *out)
             "  init [DIR]\n"
             "      Create a kb hello kpm workspace in DIR (default: current directory).\n"
             "      Generates sources and a linker script; no Makefile or run.sh.\n"
-            "  add NAME [--source SPEC] [--no-deps]\n"
-            "      Add a package to the current workspace. Without --source, the\n"
-            "      registry is queried and dependencies are added as well.\n"
+            "  add NAME[@VERSION] [--version CONSTRAINT] [--source SPEC] [--no-deps]\n"
+            "      Add or update a package. Without --source, the registry selects\n"
+            "      the highest matching version and adds dependencies.\n"
             "  sync [--update] [--allow-dirty]\n"
             "      Pin package sources, generate artifacts, verify hashes and\n"
             "      install them into the workspace vendor directory.\n"
@@ -46,10 +46,10 @@ static void print_usage(FILE *out)
             "      Build and run every target in the workspace.\n"
             "  tree\n"
             "      Print the locked package dependency tree.\n"
-            "  list\n"
-            "      List packages in the configured registry.\n"
-            "  explain NAME\n"
-            "      Explain a package from the configured registry (alias: info).\n"
+            "  list [--all]\n"
+            "      List packages in the configured registry; --all shows every version.\n"
+            "  explain NAME[@VERSION] [--all]\n"
+            "      Explain a package/version from the registry (alias: info).\n"
             "  doctor\n"
             "      Check the lockfile, target configs and vendored artifacts.\n"
             "  help\n"
@@ -169,12 +169,21 @@ int main(int argc, char **argv)
     }
     if (strcmp(command, "add") == 0) {
         const char *name = NULL;
+        const char *version = NULL;
         const char *source = NULL;
         bool no_deps = false;
         int rc;
 
         for (int i = index; i < argc; i++) {
-            if (strcmp(argv[i], "--source") == 0) {
+            if (strcmp(argv[i], "--version") == 0) {
+                if (i + 1 >= argc || version != NULL)
+                    return usage_error("add --version requires one argument");
+                version = argv[++i];
+            } else if (strncmp(argv[i], "--version=", 10U) == 0) {
+                if (version != NULL || argv[i][10] == '\0')
+                    return usage_error("add --version requires one argument");
+                version = argv[i] + 10;
+            } else if (strcmp(argv[i], "--source") == 0) {
                 if (i + 1 >= argc || source != NULL)
                     return usage_error("add --source requires one argument");
                 source = argv[++i];
@@ -195,7 +204,7 @@ int main(int argc, char **argv)
         if (name == NULL)
             return usage_error("add requires a package name");
         kp_workspace_load(".", &workspace);
-        rc = kp_cmd_add(&workspace, name, source, no_deps);
+        rc = kp_cmd_add(&workspace, name, version, source, no_deps);
         kp_workspace_free(&workspace);
         return rc;
     }
@@ -266,24 +275,39 @@ int main(int argc, char **argv)
         return rc;
     }
     if (strcmp(command, "list") == 0) {
+        bool all = false;
         int rc;
 
-        if (index != argc)
-            return usage_error("list takes no options");
+        for (int i = index; i < argc; i++) {
+            if (strcmp(argv[i], "--all") == 0)
+                all = true;
+            else
+                return usage_error("unknown list option");
+        }
         kp_workspace_load(".", &workspace);
-        rc = kp_cmd_list(&workspace);
+        rc = kp_cmd_list(&workspace, all);
         kp_workspace_free(&workspace);
         return rc;
     }
     if (strcmp(command, "explain") == 0 || strcmp(command, "info") == 0) {
-        const char *name;
+        const char *name = NULL;
+        bool all = false;
         int rc;
 
-        if (index + 1 != argc)
+        for (int i = index; i < argc; i++) {
+            if (strcmp(argv[i], "--all") == 0)
+                all = true;
+            else if (argv[i][0] == '-')
+                return usage_error("unknown explain option");
+            else if (name == NULL)
+                name = argv[i];
+            else
+                return usage_error("explain takes exactly one package name");
+        }
+        if (name == NULL)
             return usage_error("explain requires exactly one package name");
-        name = argv[index];
         kp_workspace_load(".", &workspace);
-        rc = kp_cmd_explain(&workspace, name);
+        rc = kp_cmd_explain(&workspace, name, all);
         kp_workspace_free(&workspace);
         return rc;
     }

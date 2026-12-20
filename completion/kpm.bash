@@ -86,6 +86,16 @@ _kpm_completion()
                 COMPREPLY=( $(compgen -W "--target" -- "$cur") )
             fi
             ;;
+        add)
+            if [[ -z $cur || $cur == -* ]]; then
+                COMPREPLY=( $(compgen -W "--version --source --no-deps" -- "$cur") )
+            fi
+            ;;
+        list|explain|info)
+            if [[ -z $cur || $cur == -* ]]; then
+                COMPREPLY=( $(compgen -W "--all" -- "$cur") )
+            fi
+            ;;
         sync)
             if [[ -z $cur || $cur == -* ]]; then
                 COMPREPLY=( $(compgen -W "--update --allow-dirty" -- "$cur") )

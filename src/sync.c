@@ -406,6 +406,9 @@ static void prepare_packages(const KpWorkspace *workspace, const KpLock *lock,
             require_lock_package_metadata(prepared[i].spec, locked);
         }
         check_package_target_support(prepared[i].spec, workspace);
+    }
+    check_dependencies(prepared, workspace->package_count);
+    for (size_t i = 0U; i < workspace->package_count; i++) {
         run_generator(prepared[i].spec, prepared[i].source.path);
         prepared[i].artifacts = compute_artifacts(
             prepared[i].spec, prepared[i].source.path,
@@ -415,7 +418,6 @@ static void prepare_packages(const KpWorkspace *workspace, const KpLock *lock,
                                   prepared[i].artifacts,
                                   prepared[i].artifact_count);
     }
-    check_dependencies(prepared, workspace->package_count);
     if (!fresh)
         verify_lock_dependencies(prepared, workspace->package_count, lock);
     *out_prepared = prepared;

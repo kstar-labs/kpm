@@ -384,6 +384,16 @@ static int semver_compare(const Semver *a, const Semver *b)
     return 0;
 }
 
+int kp_semver_compare(const char *a, const char *b)
+{
+    Semver left;
+    Semver right;
+
+    if (!parse_semver(a, &left) || !parse_semver(b, &right))
+        return strcmp(a, b);
+    return semver_compare(&left, &right);
+}
+
 bool kp_semver_satisfies(const char *version, const char *constraint)
 {
     Semver actual;
@@ -423,7 +433,7 @@ bool kp_semver_satisfies(const char *version, const char *constraint)
     return semver_compare(&actual, &lower) == 0;
 }
 
-static bool valid_constraint(const char *constraint)
+bool kp_valid_constraint(const char *constraint)
 {
     if (constraint == NULL || constraint[0] == '\0')
         return false;
@@ -1082,7 +1092,7 @@ KpPackageSpec *kp_package_load(const char *dir)
                 die_at(path, "[dependency].version must be a string");
                 constraint = "";
             }
-            if (!valid_constraint(constraint))
+            if (!kp_valid_constraint(constraint))
                 die_at(path, "invalid dependency constraint '%s'", constraint);
             for (size_t previous = 0U; previous < i; previous++) {
                 if (strcmp(package->dependencies[previous].name, name) == 0)
@@ -1520,7 +1530,7 @@ void kp_lock_load(const KpWorkspace *workspace, KpLock *lock)
                             "resolved"));
             if (!kp_valid_name(lock->dependencies[i].package) ||
                 !kp_valid_name(lock->dependencies[i].name) ||
-                !valid_constraint(lock->dependencies[i].constraint) ||
+                !kp_valid_constraint(lock->dependencies[i].constraint) ||
                 !kp_valid_semver(lock->dependencies[i].resolved))
                 die_at(workspace->lock_path, "invalid dependency entry");
         }

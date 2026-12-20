@@ -10,8 +10,8 @@
 - `kpm build` 使用新 build graph 的内置执行器（目标文件隔离、签名判断和 `-MMD` 依赖跟踪）；target 必须具备 build graph；
 - `kpm run` 执行 target 的 run argv；
 - `kpm test-matrix` 执行 target 的 run argv，不再强制需要 `run.sh`；
-- `kpm list` / `kpm explain` 从 workspace 配置的只读 registry 查询包目录；
-- `kpm init` / `kpm add` 创建工作区，并按 registry 元数据添加包源和依赖；
+- `kpm list` / `kpm explain` 从 workspace 配置的只读多版本 registry 查询包目录；
+- `kpm init` / `kpm add` 创建工作区，并按 registry 元数据选择包版本、添加包源和依赖；
 - `kpm setup` 是面向初学者的首次配置向导：默认主机架构 musl 工具链、QEMU 和 shell PATH；
 - `kpm clean` 删除 build graph 生成的对象、link 输出和签名文件。
 
@@ -115,8 +115,8 @@ kpm sync --update
 
 第一阶段**不**实现：
 
-- 带发布、认证和多版本的远程 registry 服务；当前只实现只读静态 index（见 [docs/registry.md](docs/registry.md)）；
-- 多版本依赖求解器（一个 workspace 中同一个包只解析一个版本）；
+- 带发布、认证和预生成产物的远程 registry 服务；当前实现只读静态多版本 index（见 [docs/registry.md](docs/registry.md)）；
+- 同时安装同一包的多个版本（一个 workspace 中同一个包仍只解析一个 active 版本）；`kpm add` 支持版本选择和基础依赖版本匹配，但不是完整求解器；
 - `sync` 自动解析/拉取未在 workspace 中列出的依赖；`kpm add` 会按 registry 把依赖写入 workspace，但 `sync` 本身不自动补包；
 - 完整 CMake/Make 级通用 C/C++ 构建系统；当前有显式 build graph、plan 和串行增量执行器；
 - 二进制包发布；
@@ -588,18 +588,26 @@ lock package 集合和 lock package build requirements 的确定性函数。工�
 `kpm sync --update`、`kpm build`、`kpm run`。`init` 不会覆盖已有的
 `kpm.toml`、生成源码或 linker script。
 
-### `kpm add NAME [--source SPEC] [--no-deps]`
+### `kpm add NAME[@VERSION] [--version CONSTRAINT] [--source SPEC] [--no-deps]`
 
-在已有 workspace 中登记一个包：
+在已有 workspace 中登记或更新一个包：
 
-- 默认查询 registry，找到包后把 `repository` 转成 `git:` source 写入
-  `kpm.toml`，并递归添加 registry 声明的依赖；
+- 默认选择 registry 中该包的最高版本；
+- `NAME@VERSION` 选择精确版本，`--version CONSTRAINT` 按 semver 约束选择最高匹配
+  版本；
+- 选中版本后，把 `repository` 和可选 `ref` 转成 `git:` source（有 `ref` 时写成
+  `git:<repo>#<ref>`）写入 `kpm.toml`，并递归添加 registry 声明的依赖；依赖也选择
+  满足约束的最高版本；
+- `NAME@VERSION` 或 `--version` 可以更新 workspace 中已有的同名包；不带版本选择器的
+  `kpm add NAME` 遇到已存在的包仍会报错；
+- 已经在 workspace 中的依赖不会因 `add` 自动切换版本；`sync` 会校验它们的版本约束；
 - `--no-deps` 只添加请求的包；
 - `--source path:...|git:...` 为请求的包指定 source；此模式只添加该包，不查询
-  依赖，需要后续显式添加依赖。
+  依赖，也不能和版本选择器组合。
 
 `add` 只修改 `kpm.toml`，不复制 vendor、不生成 lock；之后需要
-`kpm sync`（已有 lock 时用 `kpm sync --update`）。
+`kpm sync`（已有 lock 时用 `kpm sync --update`）。`sync` 本身不做版本选择，始终按
+`kpm.toml` 中的精确 source 锁定。
 
 ### `kpm sync [--update] [--allow-dirty]`
 
@@ -661,17 +669,18 @@ link prelude（若存在 `.ld` artifact）。
 
 一个 target 失败不会阻止后续 target 的构建；最后汇总失败数并返回非零。这是运行 QEMU 回归矩阵的入口，QEMU 参数、超时和退出码检查仍由 target 的 run argv 负责。
 
-### `kpm list`
+### `kpm list [--all]`
 
 读取 workspace 的 `registry`（或 `KPM_REGISTRY`）指向的 `index.toml`，打印包名、
-版本和 summary。`list` 只读 registry，不会要求 `kpm.lock` 或 `.kpm/vendor`
-存在。
+版本和 summary。默认每个包只显示最高版本；`--all` 显示所有版本。`list` 只读
+registry，不会要求 `kpm.lock` 或 `.kpm/vendor` 存在。
 
-### `kpm explain NAME`
+### `kpm explain NAME[@VERSION] [--all]`
 
-读取同一个 registry index，打印指定包的 summary、description、license、
-contract、repository、support、dependencies 和 artifacts。`info NAME` 是别名。
-未知包只会报错，不会触发构建或修改 workspace。
+读取同一个 registry index，打印指定包或指定版本的 summary、description、
+license、contract、repository、ref、support、dependencies 和 artifacts。默认显示
+最高版本；`--all` 显示该包所有版本；`NAME@VERSION` 显示精确版本。`info` 是
+`explain` 的别名。未知包或版本只会报错，不会触发构建或修改 workspace。
 
 ### `kpm tree`
 
@@ -732,7 +741,8 @@ workspace kt-demo
 - Git 提交变化在未执行 `--update` 时被 `sync` 拒绝；
 - 脏源码被默认拒绝，`--allow-dirty` 记录警告；
 - `tree` 展示包依赖关系；
-- `list` / `explain` 从 `file://` registry 读取索引，并报告未知包；
+- `list` / `explain` 从 `file://` 多版本 registry 读取索引，验证最高版本、`--all`、`NAME@VERSION` 和未知包/版本报错；
+- `sync` 先获取全部 package source，再运行生成器；生成器可以读取依赖的 source 头文件；
 - `init` 创建 kb hello 模板（含新 build graph、源码和 linker script，不含 Makefile/run.sh）；
   `add` 解析 registry 依赖或显式 source；
 - target `[build]` / `[compile]` / `[commands].build` 均被拒绝；target 必须提供 build graph；
@@ -751,16 +761,16 @@ workspace kt-demo
 
 ## 当前限制
 
-1. 一个 workspace 中每个 package 只能有一个版本；没有多版本求解器。
+1. 一个 workspace 中每个 package 只能有一个 active 版本；不支持同时安装同一包的多个版本。`kpm add` 支持显式版本选择和基础依赖版本匹配，但不是完整求解器；已有的 workspace 包不会因 `add` 自动切换版本。
 2. 依赖必须列在 workspace 中；`kpm add` 可以按 registry 自动补入，但 `sync` 本身不做传递依赖解析。
 3. 所有 workspace package 需要支持所有 target；没有 target 级 package 过滤。
-4. 生成器按 workspace 中的 package 顺序执行；生成器之间不能互相依赖未 staged 的包产物。
+4. 所有 package source 会先获取；生成器仍按 workspace 中的 package 顺序执行，生成器之间不能依赖尚未生成的包产物。
 5. artifact 只支持单个普通文件；不支持目录递归复制。
 6. target 必须提供 build graph；没有 build graph 的 target 无法构建。一个 run argv；新 graph 可含多个 link target。
 7. 本地 path source 必须是 Git 工作树；不支持无版本控制的目录。
 8. 脏源码只能通过 `--allow-dirty` 显式记录，且不具可复现性。
 9. `doctor` 不重跑生成器，不 fetch Git source，也不校验最终内核镜像。
-10. registry 只支持只读静态 index 和服务端 Git 镜像；没有发布/认证、多版本求解、直接安装预生成产物和本地 registry 缓存。
+10. registry 支持只读静态多版本 index 和服务端 Git 镜像；没有发布/认证、完整依赖求解、直接安装预生成产物和本地 registry 缓存。
 11. 新 build graph 执行器是串行的，尚未并行化；也没有类似 Ninja 的高级调度能力。
 12. 新 build graph 尚无 package link requirements 或 package-owned compile source。
 13. 新 build graph 没有 per-file 覆盖；不同 flags 的源文件需要拆成不同 compile group。
