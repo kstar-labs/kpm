@@ -990,6 +990,19 @@ static bool valid_include_path(const char *path)
     return strcmp(path, ".") == 0 || kp_is_safe_relpath(path);
 }
 
+static bool valid_compile_source_path(const char *path)
+{
+    size_t length = strlen(path);
+
+    if (length < 2U || !kp_is_safe_relpath(path))
+        return false;
+    if (strcmp(path + length - 2U, ".c") == 0 ||
+        strcmp(path + length - 2U, ".S") == 0 ||
+        strcmp(path + length - 2U, ".s") == 0)
+        return true;
+    return false;
+}
+
 KpPackageSpec *kp_package_load(const char *dir)
 {
     KpPackageSpec *package = kp_calloc(1U, sizeof(*package));
@@ -1078,8 +1091,9 @@ KpPackageSpec *kp_package_load(const char *dir)
     for (size_t i = 0U; i < package->build_sources.len; i++) {
         const char *source = package->build_sources.items[i];
 
-        if (!kp_is_safe_relpath(source))
-            die_at(path, "build source '%s' is not a safe relative path",
+        if (!valid_compile_source_path(source))
+            die_at(path,
+                   "build source '%s' must be a safe .c/.S/.s relative path",
                    source);
         for (size_t previous = 0U; previous < i; previous++) {
             if (strcmp(package->build_sources.items[previous], source) == 0)
@@ -1446,8 +1460,9 @@ static void lock_load_package(TomlDoc *doc, const char *file, size_t index,
     for (size_t i = 0U; i < package->build_sources.len; i++) {
         const char *source = package->build_sources.items[i];
 
-        if (!kp_is_safe_relpath(source))
-            die_at(file, "invalid build source path in package '%s'",
+        if (!valid_compile_source_path(source))
+            die_at(file,
+                   "invalid build source path in package '%s' (expected .c/.S/.s)",
                    package->name);
         for (size_t previous = 0U; previous < i; previous++) {
             if (strcmp(package->build_sources.items[previous], source) == 0)

@@ -134,8 +134,8 @@ sources = ["kpm/kb_impl.c"]
 group whose `deps` closure contains the package. Package includes come from the
 existing `include` list and also come only through the dependency closure.
 
-`build.sources` are package-owned compile inputs. They are regular files in the
-package source tree, staged by `kpm sync` to
+`build.sources` are package-owned compile inputs. They are regular `.c`/`.S`/`.s`
+files in the package source tree, staged by `kpm sync` to
 `.kpm/vendor/<package>/<source-path>`, and locked by SHA-256. Any compile group
 whose `deps` closure contains the package appends those source paths to its own
 source list. They are compiled with that group's profile, cflags and include

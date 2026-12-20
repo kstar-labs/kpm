@@ -286,8 +286,8 @@ to = "include/ks.h"
 
 - 一个包最多只能有一个 `[build]` 表；`[[build]]`、build variants 和按 target 选择包编译方式都会被拒绝；
 - `cflags`：包的公开编译要求；只对依赖闭包包含该包的 compile group 生效；
-- `sources`：package-owned compile source，路径相对包源码根目录，例如
-  `["kpm/kb_impl.c"]`。`kpm sync` 会把这些文件 stage 到
+- `sources`：package-owned compile source，路径相对包源码根目录，文件后缀必须是
+  `.c`、`.S` 或 `.s`，例如 `["kpm/kb_impl.c"]`。`kpm sync` 会把这些文件 stage 到
   `.kpm/vendor/<package>/<path>`，并在 lock 中记录它们；
 - 依赖闭包包含该包的 compile group 会自动追加这些源文件，并使用该 group 的
   profile、cflags 和 include 编译。用户不需要在 workspace 中再写
