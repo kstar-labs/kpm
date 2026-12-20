@@ -296,7 +296,51 @@ to = "include/ks.h"
   不同 package 或版本；
 - 如果同一个 link target 内有多个 compile group 都依赖同一 package，该 package 的实现
   源文件会在这些 group 中分别编译；同一 link target 只需要一个包含该实现的 group；
+- `host_contract` / `host_contract_output`：可选，用一份机器可读的 host contract
+  生成固定符号名的 host ops 赋值表和注册函数。`host_contract_output` 必须同时列在
+  `[build].sources` 中；`kpm sync` 会生成该文件并作为普通 package source 锁定、stage 和
+  编译；
 - 当前仍不包含 package link requirements。
+
+一个最小 host contract 示例：
+
+```toml
+version = 1
+
+[host]
+register = "pkgops_register"
+include = ["pkgops.h", "pkgops_host_ops.h"]
+
+[[group]]
+name = "ops"
+struct = "pkgops_ops"
+variable = "pkgops_table"
+setter = "pkgops_set_ops"
+
+[[field]]
+group = "ops"
+name = "value"
+symbol = "pkgops_host_value"
+required = true
+```
+
+kpm 生成：
+
+```c
+static const struct pkgops_ops pkgops_table = {
+    .value = pkgops_host_value,
+};
+
+void pkgops_register(void)
+{
+    pkgops_set_ops(&pkgops_table);
+}
+```
+
+`required` 是契约元数据；真正的“缺失即失败”由链接期符号绑定实现：required
+符号由生成表强引用，库不提供默认实现；optional 符号由库提供 weak 默认实现，宿主
+可以定义同名 strong 符号覆盖。kpm 不解析 C 结构体；字段、符号和 required/optional
+分类由 contract 显式声明。
 
 `[generate]`（可选）
 

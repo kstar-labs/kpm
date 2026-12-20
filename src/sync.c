@@ -2,6 +2,7 @@
 
 #include "sync.h"
 
+#include "host_contract.h"
 #include "sha256.h"
 #include "source.h"
 
@@ -424,6 +425,8 @@ static void prepare_packages(const KpWorkspace *workspace, const KpLock *lock,
     check_dependencies(prepared, workspace->package_count);
     for (size_t i = 0U; i < workspace->package_count; i++) {
         run_generator(prepared[i].spec, prepared[i].source.path);
+        kp_host_contract_generate(prepared[i].spec,
+                                  prepared[i].source.path);
         prepared[i].artifacts = compute_artifacts(
             prepared[i].spec, prepared[i].source.path,
             &prepared[i].artifact_count);

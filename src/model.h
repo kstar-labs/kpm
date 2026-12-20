@@ -31,6 +31,8 @@ typedef struct {
     KpStrVec include;
     KpStrVec build_cflags;
     KpStrVec build_sources;
+    char *host_contract;
+    char *host_contract_output;
     KpStrVec generator;
     char *generator_version;
     KpArtifactSpec *artifacts;

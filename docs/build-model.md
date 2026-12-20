@@ -1,8 +1,9 @@
 # KPM build model (ADR)
 
 Status: The build graph, `kpm plan`, the native incremental executor, package-owned
-compile sources, and the `kpm init` hello migration are implemented. The executor
-is sequential. package link requirements remain future work.
+compile sources, generated host ops tables, and the `kpm init` hello migration are
+implemented. The executor is sequential. package link requirements remain future
+work.
 
 ## Context
 
@@ -151,6 +152,49 @@ link target, its implementation source would be compiled in each such group.
 Package link requirements (linker fragments, link inputs, link order) are still
 not implemented. `kb`'s linker fragment is still made discoverable by the
 existing link prelude and the user linker script.
+
+### Host contracts
+
+A package can also describe a host ops table in a machine-readable contract:
+
+```toml
+[build]
+sources = ["kpm/impl.c", "build/kpm/host_ops.c"]
+host_contract = "host_contract.toml"
+host_contract_output = "build/kpm/host_ops.c"
+```
+
+`kpm sync` reads the contract and generates the output C file. The output path
+must already be listed in `[build].sources`, so the normal source staging,
+lockfile and compile-group flow compiles it. The contract describes the struct
+and setter for each group and the fixed symbol name of each field:
+
+```toml
+version = 1
+
+[host]
+register = "pkgops_register"
+include = ["pkgops.h", "pkgops_host_ops.h"]
+
+[[group]]
+name = "ops"
+struct = "pkgops_ops"
+variable = "pkgops_table"
+setter = "pkgops_set_ops"
+
+[[field]]
+group = "ops"
+name = "value"
+symbol = "pkgops_host_value"
+required = true
+```
+
+kpm generates a static table and the registration function. It does not parse C
+structs, and it does not decide which symbols have defaults. The contract's
+`required` flag records the intent; link-time enforcement is achieved by the
+package not providing a weak default for a required symbol and by providing weak
+defaults for optional symbols. A strong host definition overrides a weak
+default at link time.
 
 ## Flags and variable expansion
 

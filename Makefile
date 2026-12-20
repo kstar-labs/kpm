@@ -25,6 +25,7 @@ SRCS := \
 	src/toml.c \
 	src/sha256.c \
 	src/model.c \
+	src/host_contract.c \
 	src/source.c \
 	src/sync.c \
 	src/commands.c \

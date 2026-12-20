@@ -1402,6 +1402,183 @@ grep -q 'compile .kpm/vendor/pkgimpl/kpm/pkgimpl_impl.c' "$TMP/pkgimpl-build.out
 grep -Fq 'ok   artifact kpm/pkgimpl_impl.c' "$TMP/pkgimpl-doctor.out" || \
     fail "doctor did not verify package build source"
 
+say "host contracts generate ops tables; missing required symbols fail at link"
+rm -rf "$TMP/pkgs/pkgops" "$TMP/pkgops-ws" "$TMP/pkgops-neg-ws"
+make_repo "$TMP/pkgs/pkgops"
+mkdir -p "$TMP/pkgs/pkgops/include" "$TMP/pkgs/pkgops/kpm"
+cat > "$TMP/pkgs/pkgops/include/pkgops.h" <<'EOF'
+#ifndef PKGOPS_H
+#define PKGOPS_H
+struct pkgops_ops {
+    int (*value)(void);
+    int (*optional)(void);
+};
+void pkgops_set_ops(const struct pkgops_ops *ops);
+int pkgops_value(void);
+#endif
+EOF
+cat > "$TMP/pkgs/pkgops/include/pkgops_host_ops.h" <<'EOF'
+#ifndef PKGOPS_HOST_OPS_H
+#define PKGOPS_HOST_OPS_H
+int pkgops_host_value(void);
+int pkgops_host_optional(void);
+void pkgops_register(void);
+#endif
+EOF
+cat > "$TMP/pkgs/pkgops/kpm/pkgops_impl.c" <<'EOF'
+#include "pkgops.h"
+static const struct pkgops_ops *g_ops;
+void pkgops_set_ops(const struct pkgops_ops *ops)
+{
+    g_ops = ops;
+}
+int pkgops_value(void)
+{
+    return g_ops != 0 && g_ops->value != 0 ? g_ops->value() : -1;
+}
+EOF
+cat > "$TMP/pkgs/pkgops/kpm/pkgops_defaults.c" <<'EOF'
+#include "pkgops.h"
+#include "pkgops_host_ops.h"
+__attribute__((weak)) int pkgops_host_optional(void)
+{
+    return 42;
+}
+EOF
+cat > "$TMP/pkgs/pkgops/host_contract.toml" <<'EOF'
+version = 1
+
+[host]
+register = "pkgops_register"
+include = ["pkgops.h", "pkgops_host_ops.h"]
+
+[[group]]
+name = "ops"
+struct = "pkgops_ops"
+variable = "pkgops_table"
+setter = "pkgops_set_ops"
+
+[[field]]
+group = "ops"
+name = "value"
+symbol = "pkgops_host_value"
+required = true
+
+[[field]]
+group = "ops"
+name = "optional"
+symbol = "pkgops_host_optional"
+required = false
+EOF
+cat > "$TMP/pkgs/pkgops/kpackage.toml" <<'EOF'
+[package]
+name = "pkgops"
+version = "0.1.0"
+license = "MIT"
+contract = "pkgops-1"
+repository = "https://example.invalid/pkgops"
+include = ["include"]
+
+[build]
+sources = ["kpm/pkgops_impl.c", "kpm/pkgops_defaults.c", "build/kpm/pkgops_host_ops.c"]
+host_contract = "host_contract.toml"
+host_contract_output = "build/kpm/pkgops_host_ops.c"
+
+[support]
+arch = ["any"]
+platform = ["any"]
+
+[[artifact]]
+from = "include/pkgops.h"
+to = "include/pkgops.h"
+
+[[artifact]]
+from = "include/pkgops_host_ops.h"
+to = "include/pkgops_host_ops.h"
+EOF
+git_commit "$TMP/pkgs/pkgops"
+mkdir -p "$TMP/pkgops-ws/src" "$TMP/pkgops-ws/targets"
+cat > "$TMP/pkgops-ws/src/main.c" <<'EOF'
+#include "pkgops.h"
+#include "pkgops_host_ops.h"
+int pkgops_host_value(void)
+{
+    return 7;
+}
+int main(void)
+{
+    pkgops_register();
+    return pkgops_value() == 7 ? 0 : 1;
+}
+EOF
+cat > "$TMP/pkgops-ws/kpm.toml" <<'EOF'
+[workspace]
+name = "pkgopsws"
+default_target = "native"
+targets = ["targets/native.toml"]
+
+[[package]]
+name = "pkgops"
+source = "path:../pkgs/pkgops"
+EOF
+cat > "$TMP/pkgops-ws/targets/native.toml" <<'EOF'
+[target]
+name = "native"
+arch = "x86_64"
+platform = "test"
+boot = "none"
+
+[toolchain]
+cc = "cc"
+ar = "ar"
+objcopy = "objcopy"
+
+[[compile_group]]
+name = "main"
+sources = ["src/main.c"]
+deps = ["pkgops"]
+
+[[link_target]]
+name = "app"
+inputs = ["main"]
+output = "build/app"
+format = "elf"
+EOF
+(cd "$TMP/pkgops-ws" && "$KPM" sync) >/dev/null
+test -f "$TMP/pkgops-ws/.kpm/vendor/pkgops/build/kpm/pkgops_host_ops.c" || \
+    fail "kpm did not generate host ops table"
+grep -q '\.value = pkgops_host_value,' "$TMP/pkgops-ws/.kpm/vendor/pkgops/build/kpm/pkgops_host_ops.c" || \
+    fail "generated host ops table misses required field"
+grep -q '\.optional = pkgops_host_optional,' "$TMP/pkgops-ws/.kpm/vendor/pkgops/build/kpm/pkgops_host_ops.c" || \
+    fail "generated host ops table misses optional field"
+grep -q 'pkgops_set_ops(&pkgops_table);' "$TMP/pkgops-ws/.kpm/vendor/pkgops/build/kpm/pkgops_host_ops.c" || \
+    fail "generated host registration does not call the setter"
+(cd "$TMP/pkgops-ws" && "$KPM" plan) > "$TMP/pkgops-plan.out"
+grep -Fq -- '-c .kpm/vendor/pkgops/build/kpm/pkgops_host_ops.c' "$TMP/pkgops-plan.out" || \
+    fail "generated host ops table is missing from the plan"
+(cd "$TMP/pkgops-ws" && "$KPM" build) > "$TMP/pkgops-build.out"
+grep -q 'compile .kpm/vendor/pkgops/build/kpm/pkgops_host_ops.c' "$TMP/pkgops-build.out" || \
+    fail "build did not compile the generated host ops table"
+"$TMP/pkgops-ws/build/app" || fail "generated host ops table program failed"
+
+mkdir -p "$TMP/pkgops-neg-ws/src" "$TMP/pkgops-neg-ws/targets"
+cp "$TMP/pkgops-ws/kpm.toml" "$TMP/pkgops-neg-ws/kpm.toml"
+cp "$TMP/pkgops-ws/targets/native.toml" "$TMP/pkgops-neg-ws/targets/native.toml"
+cat > "$TMP/pkgops-neg-ws/src/main.c" <<'EOF'
+#include "pkgops.h"
+#include "pkgops_host_ops.h"
+int main(void)
+{
+    pkgops_register();
+    return pkgops_value() == 7 ? 0 : 1;
+}
+EOF
+(cd "$TMP/pkgops-neg-ws" && "$KPM" sync) >/dev/null
+expect_fail "missing required host symbol" \
+    sh -c "cd '$TMP/pkgops-neg-ws' && '$KPM' build"
+grep -q "undefined reference to .*pkgops_host_value" "$TMP/out" || \
+    fail "missing required host symbol did not fail at link time"
+
 say "a package has exactly one build table"
 rm -rf "$TMP/pkgs/badbuild" "$TMP/badbuild-ws"
 make_repo "$TMP/pkgs/badbuild"

@@ -195,7 +195,7 @@ static const char *const link_target_keys[] = {
     "name", "inputs", "ldflags", "linker_script", "output", "format", NULL
 };
 static const char *const package_build_keys[] = {
-    "cflags", "sources", NULL
+    "cflags", "sources", "host_contract", "host_contract_output", NULL
 };
 static const char *const command_keys[] = {
     "run", NULL
@@ -963,6 +963,8 @@ void kp_package_free(KpPackageSpec *package)
     free(package->license);
     free(package->contract);
     free(package->repository);
+    free(package->host_contract);
+    free(package->host_contract_output);
     free(package->generator_version);
     free(package->manifest_hash);
     kp_strvec_free(&package->include);
@@ -1014,6 +1016,8 @@ KpPackageSpec *kp_package_load(const char *dir)
     kp_strvec_init(&package->include);
     kp_strvec_init(&package->build_cflags);
     kp_strvec_init(&package->build_sources);
+    package->host_contract = kp_strdup("");
+    package->host_contract_output = kp_strdup("");
     kp_strvec_init(&package->generator);
     kp_strvec_init(&package->support_arch);
     kp_strvec_init(&package->support_platform);
@@ -1051,6 +1055,28 @@ KpPackageSpec *kp_package_load(const char *dir)
                           &package->build_cflags);
         read_string_array(&doc, path, "build", -1, "sources", false, false,
                           &package->build_sources);
+        if (optional_entry(&doc, "build", -1, "host_contract") != NULL)
+            package->host_contract = kp_strdup(
+                want_string(&doc, path, "build", -1, "host_contract"));
+        if (optional_entry(&doc, "build", -1, "host_contract_output") != NULL)
+            package->host_contract_output = kp_strdup(
+                want_string(&doc, path, "build", -1,
+                            "host_contract_output"));
+        if ((package->host_contract[0] == '\0') !=
+            (package->host_contract_output[0] == '\0'))
+            die_at(path,
+                   "[build].host_contract and host_contract_output must be used together");
+        if (package->host_contract[0] != '\0') {
+            if (!kp_is_safe_relpath(package->host_contract) ||
+                !kp_is_safe_relpath(package->host_contract_output) ||
+                !valid_compile_source_path(package->host_contract_output))
+                die_at(path,
+                       "host contract paths must be safe and output must be .c");
+            if (!kp_strvec_contains(&package->build_sources,
+                                    package->host_contract_output))
+                die_at(path,
+                       "[build].host_contract_output must also be listed in [build].sources");
+        }
     }
     if (toml_section_exists(&doc, "generate")) {
         read_string_array(&doc, path, "generate", -1, "argv", true, false,
