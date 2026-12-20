@@ -383,15 +383,20 @@ say "setup installs local musl toolchains and shell environment"
 rm -rf "$TMP/setup-home" "$TMP/setup-cache" "$TMP/setup-source" "$TMP/setup-work"
 mkdir -p "$TMP/setup-home" "$TMP/setup-cache" "$TMP/setup-source" \
     "$TMP/setup-work/x86_64-linux-musl-cross/bin" \
-    "$TMP/setup-work/aarch64-linux-musl-cross/bin"
+    "$TMP/setup-work/aarch64-linux-musl-cross/bin" \
+    "$TMP/setup-work/riscv64-linux-musl-cross/bin"
 printf '#!/bin/sh\nexit 0\n' > "$TMP/setup-work/x86_64-linux-musl-cross/bin/x86_64-linux-musl-gcc"
 printf '#!/bin/sh\nexit 0\n' > "$TMP/setup-work/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/setup-work/riscv64-linux-musl-cross/bin/riscv64-linux-musl-gcc"
 chmod +x "$TMP/setup-work/x86_64-linux-musl-cross/bin/x86_64-linux-musl-gcc"
 chmod +x "$TMP/setup-work/aarch64-linux-musl-cross/bin/aarch64-linux-musl-gcc"
+chmod +x "$TMP/setup-work/riscv64-linux-musl-cross/bin/riscv64-linux-musl-gcc"
 tar -C "$TMP/setup-work" -czf "$TMP/setup-source/x86_64-linux-musl-cross.tgz" \
     x86_64-linux-musl-cross
 tar -C "$TMP/setup-work" -czf "$TMP/setup-source/aarch64-linux-musl-cross.tgz" \
     aarch64-linux-musl-cross
+tar -C "$TMP/setup-work" -czf "$TMP/setup-source/riscv64-linux-musl-cross.tgz" \
+    riscv64-linux-musl-cross
 env -u KPM_CONFIG_DIR -u KPM_CACHE_DIR -u KPM_TOOLCHAIN_SOURCE \
     -u XDG_CONFIG_HOME -u XDG_CACHE_HOME \
     HOME="$TMP/setup-home" SHELL=/bin/bash "$KPM" setup \
@@ -424,6 +429,58 @@ env -u KPM_CONFIG_DIR -u KPM_CACHE_DIR -u KPM_TOOLCHAIN_SOURCE \
     fail "setup duplicated the shell profile source line"
 grep -q 'already installed' "$TMP/setup2.out" || \
     fail "setup did not reuse installed toolchains"
+
+say "setup defaults to the host architecture toolchain"
+HOST_ARCH=
+case "$(uname -m)" in
+    x86_64|amd64) HOST_ARCH=x86_64 ;;
+    aarch64|arm64) HOST_ARCH=aarch64 ;;
+    riscv64) HOST_ARCH=riscv64 ;;
+esac
+if [ -n "$HOST_ARCH" ]; then
+    rm -rf "$TMP/setup-host-home" "$TMP/setup-host-cache"
+    mkdir -p "$TMP/setup-host-home"
+    env -u KPM_CONFIG_DIR -u KPM_CACHE_DIR -u KPM_TOOLCHAIN_SOURCE \
+        -u XDG_CONFIG_HOME -u XDG_CACHE_HOME \
+        HOME="$TMP/setup-host-home" SHELL=/bin/bash "$KPM" setup \
+        --cache "$TMP/setup-host-cache" \
+        --toolchain-source "$TMP/setup-source" --qemu skip --no-write-env \
+        > "$TMP/setup-host.out"
+    test -x "$TMP/setup-host-cache/toolchains/$HOST_ARCH-linux-musl-cross/bin/$HOST_ARCH-linux-musl-gcc" || \
+        fail "setup did not install the host architecture toolchain"
+    grep -Fq "toolchains = [\"$HOST_ARCH\"]" \
+        "$TMP/setup-host-home/.config/kpm/config.toml" || \
+        fail "setup did not default to the host architecture"
+    grep -q 'host architecture:' "$TMP/setup-host.out" || \
+        fail "setup did not report the host architecture"
+fi
+
+say "setup accepts host as an explicit toolchain selector"
+if [ -n "$HOST_ARCH" ]; then
+    rm -rf "$TMP/setup-host2-home" "$TMP/setup-host2-cache"
+    mkdir -p "$TMP/setup-host2-home"
+    env -u KPM_CONFIG_DIR -u KPM_CACHE_DIR -u KPM_TOOLCHAIN_SOURCE \
+        -u XDG_CONFIG_HOME -u XDG_CACHE_HOME \
+        HOME="$TMP/setup-host2-home" SHELL=/bin/bash "$KPM" setup \
+        --cache "$TMP/setup-host2-cache" --toolchains host \
+        --toolchain-source "$TMP/setup-source" --qemu skip --no-write-env \
+        > "$TMP/setup-host2.out"
+    grep -Fq "toolchains = [\"$HOST_ARCH\"]" \
+        "$TMP/setup-host2-home/.config/kpm/config.toml" || \
+        fail "setup --toolchains host did not select the host architecture"
+fi
+
+say "setup auto-detects the shell startup file"
+rm -rf "$TMP/setup-auto-home" "$TMP/setup-auto-cache"
+mkdir -p "$TMP/setup-auto-home"
+env -u KPM_CONFIG_DIR -u KPM_CACHE_DIR -u KPM_TOOLCHAIN_SOURCE \
+    -u XDG_CONFIG_HOME -u XDG_CACHE_HOME \
+    HOME="$TMP/setup-auto-home" SHELL=/bin/bash "$KPM" setup \
+    --cache "$TMP/setup-auto-cache" --toolchains none --qemu skip \
+    --write-env > "$TMP/setup-auto.out"
+grep -Fq "$TMP/setup-auto-home/.config/kpm/env.sh" \
+    "$TMP/setup-auto-home/.bashrc" || \
+    fail "setup did not auto-detect the bash startup file"
 
 say "setup downloads toolchains from musl.cc"
 rm -rf "$TMP/setup-download-cache" "$TMP/setup-home2" "$TMP/setup-bin"

@@ -39,7 +39,7 @@ static void print_usage(FILE *out)
             "  clean [--target NAME]\n"
             "      Remove build graph outputs for one target, or all targets.\n"
             "  setup [options]\n"
-            "      Interactive first-time setup: cache, musl toolchains, QEMU and PATH.\n"
+            "      First-time setup: host musl toolchain, QEMU and shell PATH.\n"
             "  run [--target NAME]\n"
             "      Run the selected target.\n"
             "  test-matrix\n"
@@ -124,7 +124,10 @@ int main(int argc, char **argv)
     if (index >= argc) {
         if (isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) &&
             !kp_setup_is_configured()) {
-            int rc = kp_cmd_setup(0, NULL);
+            int rc;
+
+            printf("kpm: no setup configuration found; starting first-time setup\n");
+            rc = kp_cmd_setup(0, NULL);
 
             if (rc != 0)
                 return rc;

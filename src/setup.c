@@ -67,6 +67,27 @@ static const SetupArch *setup_find_arch(const char *name)
     return NULL;
 }
 
+static const SetupArch *setup_host_arch(void)
+{
+#if defined(__x86_64__) || defined(_M_X64)
+    return setup_find_arch("x86_64");
+#elif defined(__aarch64__)
+    return setup_find_arch("aarch64");
+#elif defined(__riscv) && defined(__riscv_xlen) && (__riscv_xlen == 64)
+    return setup_find_arch("riscv64");
+#else
+    return NULL;
+#endif
+}
+
+/* 未知主机架构时仍给出一个保守的默认值，方便用户至少完成一次安装。 */
+static const SetupArch *setup_default_arch(void)
+{
+    const SetupArch *host = setup_host_arch();
+
+    return host != NULL ? host : &setup_archs[0];
+}
+
 static char *setup_home_dir(void)
 {
     const char *home = getenv("HOME");
@@ -282,7 +303,11 @@ static void setup_parse_toolchains(SetupOptions *options, const char *spec)
             free(trimmed);
             continue;
         }
-        arch = setup_find_arch(trimmed);
+        if (strcmp(trimmed, "host") == 0) {
+            arch = setup_default_arch();
+        } else {
+            arch = setup_find_arch(trimmed);
+        }
         if (arch == NULL)
             kp_die("unknown toolchain architecture '%s'", trimmed);
         setup_add_toolchain(options, arch->name);
@@ -329,6 +354,39 @@ static bool setup_program_in_path(const char *name)
     }
     free(copy);
     return found;
+}
+
+static bool setup_apt_available(void)
+{
+    if (!setup_program_in_path("apt-get"))
+        return false;
+    if (geteuid() == 0)
+        return true;
+    return setup_program_in_path("sudo");
+}
+
+static bool setup_report_missing_host_tools(void)
+{
+    static const char *const tools[] = {
+        "git", "curl", "tar", "gzip", "cc", "ar", "objcopy", "make", "python3",
+    };
+    bool missing = false;
+
+    for (size_t i = 0U; i < sizeof(tools) / sizeof(tools[0]); i++) {
+        if (setup_program_in_path(tools[i]))
+            continue;
+        if (!missing)
+            fprintf(stderr, "kpm: warning: missing host tools:");
+        fprintf(stderr, " %s", tools[i]);
+        missing = true;
+    }
+    if (!missing)
+        return true;
+    fprintf(stderr, "\n");
+    fprintf(stderr,
+            "kpm: install on Debian/Ubuntu: sudo apt-get install -y "
+            "build-essential python3 git curl ca-certificates\n");
+    return false;
 }
 
 static void setup_shell_quote(KpStr *out, const char *value)
@@ -449,6 +507,9 @@ static void setup_install_toolchain(SetupOptions *options,
         free(install_dir);
         return;
     }
+    if (!setup_program_in_path("tar") || !setup_program_in_path("gzip"))
+        kp_die("tar and gzip are required to unpack the %s toolchain",
+               arch->name);
     tarball = setup_toolchain_tarball(options, arch);
     if (kp_path_exists(install_dir) && kp_rm_rf(install_dir) != 0)
         kp_die("cannot remove incomplete toolchain '%s': %s", install_dir,
@@ -546,21 +607,48 @@ static bool setup_ensure_qemu(SetupOptions *options)
     }
     for (size_t i = 0U; i < missing_bins.len; i++)
         printf("kpm: missing QEMU binary: %s\n", missing_bins.items[i]);
+    if (packages.len > 0U) {
+        printf("kpm: required apt packages:");
+        for (size_t i = 0U; i < packages.len; i++)
+            printf(" %s", packages.items[i]);
+        printf("\n");
+    }
     if (options->qemu_mode < 0) {
-        if (options->interactive)
-            options->qemu_mode =
-                setup_prompt_yes_no("Install missing QEMU packages with apt-get?",
-                                    true) ? 1 : 0;
-        else if (options->yes)
+        if (options->interactive) {
+            if (!setup_apt_available()) {
+                fprintf(stderr,
+                        "kpm: apt-get/sudo not available; install missing QEMU manually:\n");
+                fprintf(stderr, "kpm:   sudo apt-get update && sudo apt-get install -y");
+                for (size_t i = 0U; i < packages.len; i++)
+                    fprintf(stderr, " %s", packages.items[i]);
+                fprintf(stderr, "\n");
+                options->qemu_mode = 0;
+            } else {
+                options->qemu_mode = setup_prompt_yes_no(
+                    "Install missing QEMU packages with apt-get?", true) ? 1 : 0;
+            }
+        } else if (options->yes) {
             options->qemu_mode = 1;
-        else
+        } else {
             options->qemu_mode = 0;
+        }
     }
     if (options->qemu_mode == 0) {
         printf("kpm: skipped QEMU installation\n");
         kp_strvec_free(&packages);
         kp_strvec_free(&missing_bins);
         return true;
+    }
+    if (!setup_apt_available()) {
+        fprintf(stderr,
+                "kpm: apt-get/sudo not available; cannot install QEMU automatically\n");
+        fprintf(stderr, "kpm: install manually: sudo apt-get install -y");
+        for (size_t i = 0U; i < packages.len; i++)
+            fprintf(stderr, " %s", packages.items[i]);
+        fprintf(stderr, "\n");
+        kp_strvec_free(&packages);
+        kp_strvec_free(&missing_bins);
+        return false;
     }
     installed = setup_install_qemu_with_apt(&packages);
     if (installed) {
@@ -724,17 +812,21 @@ static void setup_print_help(void)
 {
     printf("Usage: kpm setup [options]\n"
            "\n"
-           "Configure the kpm cache, download musl cross toolchains, install QEMU\n"
-           "and add kpm/toolchain paths to the shell environment.\n"
+           "Configure the kpm cache, install the host musl toolchain, install QEMU\n"
+           "if needed, and add kpm/toolchain paths to the shell environment.\n"
+           "\n"
+           "Interactive mode asks only for the toolchains to install, whether to\n"
+           "install missing QEMU packages, and whether to update the shell profile.\n"
            "\n"
            "Options:\n"
            "  --cache DIR              Cache directory (default: ~/.cache/kpm)\n"
-           "  --toolchains LIST        all, none, or comma-separated x86_64,aarch64,riscv64\n"
+           "  --toolchains LIST        host, all, none, or comma-separated\n"
+           "                           x86_64,aarch64,riscv64 (default: host)\n"
            "  --toolchain-source DIR   Use local <triplet>-linux-musl-cross.tgz files\n"
            "  --qemu apt|skip          Install missing QEMU packages with apt-get, or skip\n"
            "  --write-env              Write env.sh and add its source line to the shell profile\n"
            "  --no-write-env           Do not write/modify shell environment files\n"
-           "  --shell-rc FILE          Shell startup file to update\n"
+           "  --shell-rc FILE          Override the auto-detected shell startup file\n"
            "  --yes                    Accept defaults without prompting\n");
 }
 
@@ -833,15 +925,12 @@ int kp_cmd_setup(int argc, char **argv)
     cache_default = setup_default_cache(options.home, &config);
     if (cli_cache != NULL)
         options.cache_dir = setup_abs_dir(&options, cli_cache, "cache directory");
-    else if (options.interactive) {
-        char *answer = setup_prompt_text("Cache directory", cache_default);
-        options.cache_dir = setup_abs_dir(&options, answer, "cache directory");
-        free(answer);
-    } else
+    else
         options.cache_dir = setup_abs_dir(&options, cache_default,
                                           "cache directory");
     free(cache_default);
     if (!toolchains_cli) {
+        const SetupArch *host_arch = setup_host_arch();
         KpStrVec defaults;
         char *default_spec;
         char *answer;
@@ -851,13 +940,22 @@ int kp_cmd_setup(int argc, char **argv)
             for (size_t i = 0U; i < config.toolchains.len; i++)
                 kp_strvec_push(&defaults, config.toolchains.items[i]);
         } else {
-            for (size_t i = 0U; i < setup_arch_count; i++)
-                kp_strvec_push(&defaults, setup_archs[i].name);
+            const SetupArch *default_arch = setup_default_arch();
+
+            kp_strvec_push(&defaults, default_arch->name);
         }
         default_spec = setup_join_toolchains(&defaults);
         if (options.interactive) {
-            answer = setup_prompt_text(
-                "Musl toolchains (comma-separated, or none)", default_spec);
+            char prompt[256];
+
+            if (host_arch != NULL)
+                snprintf(prompt, sizeof(prompt),
+                         "Musl toolchains (host: %s; all, none, or comma-separated)",
+                         host_arch->name);
+            else
+                snprintf(prompt, sizeof(prompt),
+                         "Musl toolchains (all, none, or comma-separated)");
+            answer = setup_prompt_text(prompt, default_spec);
             setup_parse_toolchains(&options, answer);
             free(answer);
         } else {
@@ -870,28 +968,9 @@ int kp_cmd_setup(int argc, char **argv)
         char *expanded = setup_expand_path(&options, options.toolchain_source);
         free(options.toolchain_source);
         options.toolchain_source = expanded;
-    } else if (options.interactive && options.toolchains.len > 0U) {
-        char *answer = setup_prompt_text(
-            "Local toolchain tarball directory (empty = download from musl.cc)",
-            "");
-        if (answer[0] != '\0') {
-            free(options.toolchain_source);
-            options.toolchain_source = setup_expand_path(&options, answer);
-        }
-        free(answer);
     }
     toolchain_dir = kp_path_join(options.cache_dir, "toolchains");
     options.toolchain_dir = toolchain_dir;
-    if (kp_mkdir_p(options.cache_dir) != 0)
-        kp_die("cannot create cache directory '%s': %s", options.cache_dir,
-               strerror(errno));
-    for (size_t i = 0U; i < options.toolchains.len; i++) {
-        const SetupArch *arch = setup_find_arch(options.toolchains.items[i]);
-
-        if (arch != NULL)
-            setup_install_toolchain(&options, arch);
-    }
-    qemu_ok = setup_ensure_qemu(&options);
     if (options.write_env < 0 && config.write_env >= 0)
         options.write_env = config.write_env;
     if (options.write_env < 0) {
@@ -909,22 +988,41 @@ int kp_cmd_setup(int argc, char **argv)
             options.shell_rc = setup_expand_path(&options, config.shell_rc);
         if (options.shell_rc == NULL)
             options.shell_rc = kp_strdup(options.default_shell_rc);
-        if (options.interactive) {
-            char *answer = setup_prompt_text("Shell startup file",
-                                             options.shell_rc);
-            free(options.shell_rc);
-            options.shell_rc = answer;
-        }
-        setup_write_env(&options);
     }
+    /* 先把交互选择全部问完，再进入依赖安装和工具链下载。 */
+    qemu_ok = setup_ensure_qemu(&options);
+    if (kp_mkdir_p(options.cache_dir) != 0)
+        kp_die("cannot create cache directory '%s': %s", options.cache_dir,
+               strerror(errno));
+    for (size_t i = 0U; i < options.toolchains.len; i++) {
+        const SetupArch *arch = setup_find_arch(options.toolchains.items[i]);
+
+        if (arch != NULL)
+            setup_install_toolchain(&options, arch);
+    }
+    if (options.write_env == 1)
+        setup_write_env(&options);
     setup_write_config(&options);
-    printf("kpm: setup complete\n");
-    printf("kpm: cache: %s\n", options.cache_dir);
-    printf("kpm: toolchains: %s\n",
-           options.toolchains.len > 0U ? "configured" : "none");
+    {
+        bool host_tools_ok = setup_report_missing_host_tools();
+        char *toolchain_list = setup_join_toolchains(&options.toolchains);
+        const SetupArch *host_arch = setup_host_arch();
+
+        if (qemu_ok && host_tools_ok)
+            printf("kpm: setup complete\n");
+        else
+            printf("kpm: setup complete with warnings\n");
+        if (host_arch != NULL)
+            printf("kpm: host architecture: %s\n", host_arch->name);
+        printf("kpm: cache: %s\n", options.cache_dir);
+        printf("kpm: toolchains: %s\n",
+               toolchain_list[0] != '\0' ? toolchain_list : "none");
+        free(toolchain_list);
+    }
     if (options.write_env == 1 && options.env_path != NULL)
         printf("kpm: source %s in the current shell or start a new shell\n",
                options.env_path);
+    printf("kpm: next: kpm init my-kernel\n");
     if (!qemu_ok)
         rc = 1;
     setup_config_free(&config);
