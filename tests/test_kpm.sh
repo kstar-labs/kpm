@@ -132,6 +132,47 @@ EOF
     git_commit "$repo"
 }
 
+make_tree_pkg() {
+    repo="$1"
+    name="$2"
+    version="$3"
+    contract="$4"
+    shift 4
+    make_repo "$repo"
+    mkdir -p "$repo/include"
+    printf '/* %s */\n' "$name" > "$repo/include/$name.h"
+    {
+        cat <<EOF
+[package]
+name = "$name"
+version = "$version"
+license = "MIT"
+contract = "$contract"
+repository = "https://example.invalid/$name"
+include = ["include"]
+
+[support]
+arch = ["any"]
+platform = ["any"]
+
+[[artifact]]
+from = "include/$name.h"
+to = "include/$name.h"
+EOF
+        for dep in "$@"; do
+            dep_name=${dep%%:*}
+            dep_version=${dep#*:}
+            cat <<EOF
+
+[[dependency]]
+name = "$dep_name"
+version = "$dep_version"
+EOF
+        done
+    } > "$repo/kpackage.toml"
+    git_commit "$repo"
+}
+
 write_targets() {
     ws="$1"
     mkdir -p "$ws/targets" "$ws/src"
@@ -241,6 +282,39 @@ source = "$source_b"
 EOF
 }
 
+write_tree_workspace() {
+    ws="$1"
+    mkdir -p "$ws"
+    write_targets "$ws"
+    cat > "$ws/kpm.toml" <<EOF
+[workspace]
+name = "treetest"
+default_target = "native"
+targets = ["targets/native.toml", "targets/alt.toml"]
+registry = "file://$TMP/registry"
+
+[[package]]
+name = "liba"
+source = "path:$TMP/pkgs/liba"
+
+[[package]]
+name = "libb"
+source = "path:$TMP/pkgs/libb"
+
+[[package]]
+name = "libc"
+source = "path:$TMP/pkgs/libc"
+
+[[package]]
+name = "libd"
+source = "path:$TMP/pkgs/libd"
+
+[[package]]
+name = "libf"
+source = "path:$TMP/pkgs/libf"
+EOF
+}
+
 say "build fixtures"
 make_liba "$TMP/pkgs/liba"
 make_libb "$TMP/pkgs/libb"
@@ -296,6 +370,29 @@ say "tree follows dependencies"
 grep -q 'libb 0.2.0' "$TMP/tree.out" || fail "tree misses libb"
 grep -q 'liba 0.1.0' "$TMP/tree.out" || fail "tree misses liba"
 grep -q '`-- liba 0.1.0' "$TMP/tree.out" || fail "tree does not place liba under libb"
+
+say "tree rendering handles siblings, last roots, and repeated dependencies"
+make_tree_pkg "$TMP/pkgs/libc" libc 0.3.0 libc-abi-1 "liba:^0.1"
+make_tree_pkg "$TMP/pkgs/libd" libd 0.4.0 libd-abi-1 "liba:^0.1"
+make_tree_pkg "$TMP/pkgs/libf" libf 0.6.0 libf-abi-1 \
+    "liba:^0.1" "libb:^0.2"
+write_tree_workspace "$TMP/tree-ws"
+(cd "$TMP/tree-ws" && "$KPM" sync) > "$TMP/tree-sync.out"
+(cd "$TMP/tree-ws" && "$KPM" tree) > "$TMP/tree-format.out"
+cat > "$TMP/tree-format.expected" <<'EOF'
+workspace treetest
+|-- libc 0.3.0 [libc-abi-1]
+|   `-- liba 0.1.0 [liba-abi-1]
+|-- libd 0.4.0 [libd-abi-1]
+|   `-- liba 0.1.0 (already shown)
+`-- libf 0.6.0 [libf-abi-1]
+    |-- liba 0.1.0 (already shown)
+    `-- libb 0.2.0 [libb-abi-1]
+        `-- liba 0.1.0 (already shown)
+EOF
+if ! diff -u "$TMP/tree-format.expected" "$TMP/tree-format.out"; then
+    fail "tree rendering is incorrect"
+fi
 
 say "list and explain read the registry"
 (cd "$TMP/ws" && "$KPM" list) > "$TMP/list.out"

@@ -439,6 +439,7 @@ static void print_dependency(const KpLock *lock, size_t package_index,
                              unsigned char *state)
 {
     const KpLockPackage *package = &lock->packages[package_index];
+    char *child_prefix;
 
     printf("%s%s%s %s", prefix, last ? "`-- " : "|-- ",
            package->name, package->version);
@@ -446,6 +447,7 @@ static void print_dependency(const KpLock *lock, size_t package_index,
         printf(" [%s]", package->contract);
     printf("\n");
     state[package_index] = 1U;
+    child_prefix = concat_strings(prefix, last ? "    " : "|   ");
     for (size_t i = 0U; i < lock->dependency_count; i++) {
         const KpLockDependency *dep = &lock->dependencies[i];
         int child;
@@ -462,31 +464,27 @@ static void print_dependency(const KpLock *lock, size_t package_index,
             }
         }
         if (child < 0) {
-            printf("%s%s?? %s (not in lock)\n", prefix,
-                   child_last ? "    " : "|   ", dep->name);
+            printf("%s%s?? %s (not in lock)\n", child_prefix,
+                   child_last ? "`-- " : "|-- ", dep->name);
             continue;
         }
         if (state[child] == 1U) {
-            printf("%s%s%s %s (cycle)\n", prefix,
-                   child_last ? "    " : "|   ", lock->packages[child].name,
+            printf("%s%s%s %s (cycle)\n", child_prefix,
+                   child_last ? "`-- " : "|-- ",
+                   lock->packages[child].name,
                    lock->packages[child].version);
             continue;
         }
         if (state[child] == 2U) {
-            printf("%s%s%s %s (already shown)\n", prefix,
-                   child_last ? "    " : "|   ", lock->packages[child].name,
+            printf("%s%s%s %s (already shown)\n", child_prefix,
+                   child_last ? "`-- " : "|-- ",
+                   lock->packages[child].name,
                    lock->packages[child].version);
             continue;
         }
-        {
-            char *next_prefix = concat_strings(prefix,
-                                               child_last ? "    " : "|   ");
-
-            print_dependency(lock, (size_t)child, next_prefix, child_last,
-                             state);
-            free(next_prefix);
-        }
+        print_dependency(lock, (size_t)child, child_prefix, child_last, state);
     }
+    free(child_prefix);
     state[package_index] = 2U;
 }
 
