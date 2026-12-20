@@ -12,7 +12,8 @@
 #include <sys/stat.h>
 
 typedef struct {
-    char *path;
+    char *from;
+    char *to;
     char *sha256;
     uint64_t size;
 } KpComputedArtifact;
@@ -136,7 +137,8 @@ static void require_lock_package_metadata(const KpPackageSpec *spec,
         strcmp(spec->manifest_hash, locked->manifest_hash) != 0 ||
         !strvec_equal(&spec->generator, &locked->generator) ||
         !strvec_equal(&spec->include, &locked->include) ||
-        !strvec_equal(&spec->build_cflags, &locked->build_cflags))
+        !strvec_equal(&spec->build_cflags, &locked->build_cflags) ||
+        !strvec_equal(&spec->build_sources, &locked->build_sources))
         kp_die("package '%s' metadata changed since kpm.lock was written; run kpm sync --update",
                spec->name);
 }
@@ -145,29 +147,41 @@ static KpComputedArtifact *compute_artifacts(const KpPackageSpec *spec,
                                              const char *source_root,
                                              size_t *count_out)
 {
+    size_t count = spec->artifact_count + spec->build_sources.len;
     KpComputedArtifact *artifacts =
-        kp_calloc(spec->artifact_count, sizeof(*artifacts));
+        kp_calloc(count, sizeof(*artifacts));
 
-    for (size_t i = 0U; i < spec->artifact_count; i++) {
-        char *path = kp_path_join(source_root, spec->artifacts[i].from);
+    for (size_t i = 0U; i < count; i++) {
+        const char *from;
+        const char *to;
+        char *path;
         struct stat st;
         char digest[65];
 
+        if (i < spec->artifact_count) {
+            from = spec->artifacts[i].from;
+            to = spec->artifacts[i].to;
+        } else {
+            from = spec->build_sources.items[i - spec->artifact_count];
+            to = from;
+        }
+        path = kp_path_join(source_root, from);
         if (stat(path, &st) != 0)
-            kp_die("package '%s': artifact %s is missing: %s",
-                   spec->name, spec->artifacts[i].from, strerror(errno));
+            kp_die("package '%s': artifact/build source %s is missing: %s",
+                   spec->name, from, strerror(errno));
         if (!S_ISREG(st.st_mode))
-            kp_die("package '%s': artifact %s is not a regular file",
-                   spec->name, spec->artifacts[i].from);
+            kp_die("package '%s': artifact/build source %s is not a regular file",
+                   spec->name, from);
         if (kp_sha256_file(path, digest) != 0)
             kp_die("package '%s': cannot hash %s: %s",
                    spec->name, path, strerror(errno));
-        artifacts[i].path = kp_strdup(spec->artifacts[i].to);
+        artifacts[i].from = kp_strdup(from);
+        artifacts[i].to = kp_strdup(to);
         artifacts[i].sha256 = kp_strdup(digest);
         artifacts[i].size = (uint64_t)st.st_size;
         free(path);
     }
-    *count_out = spec->artifact_count;
+    *count_out = count;
     return artifacts;
 }
 
@@ -210,15 +224,15 @@ static void verify_lock_artifacts(const KpPackageSpec *spec, const KpLock *lock,
                spec->name);
     for (size_t i = 0U; i < computed_count; i++) {
         const KpLockArtifact *locked =
-            find_lock_artifact(lock, spec->name, computed[i].path);
+            find_lock_artifact(lock, spec->name, computed[i].to);
 
         if (locked == NULL)
-            kp_die("package '%s' artifact '%s' is missing from kpm.lock",
-                   spec->name, computed[i].path);
+            kp_die("package '%s' artifact/build source '%s' is missing from kpm.lock",
+                   spec->name, computed[i].to);
         if (strcmp(locked->sha256, computed[i].sha256) != 0 ||
             locked->size != computed[i].size)
-            kp_die("generated artifact '%s' of package '%s' differs from kpm.lock",
-                   computed[i].path, spec->name);
+            kp_die("artifact/build source '%s' of package '%s' differs from kpm.lock",
+                   computed[i].to, spec->name);
     }
 }
 
@@ -430,7 +444,8 @@ static void free_prepared(KpPreparedPackage *prepared, size_t count)
         free(prepared[i].spec);
         kp_source_free(&prepared[i].source);
         for (size_t j = 0U; j < prepared[i].artifact_count; j++) {
-            free(prepared[i].artifacts[j].path);
+            free(prepared[i].artifacts[j].from);
+            free(prepared[i].artifacts[j].to);
             free(prepared[i].artifacts[j].sha256);
         }
         free(prepared[i].artifacts);
@@ -446,7 +461,7 @@ static KpLock *build_lock(const KpWorkspace *workspace,
     size_t dependency_count = 0U;
 
     for (size_t i = 0U; i < workspace->package_count; i++) {
-        artifact_count += prepared[i].spec->artifact_count;
+        artifact_count += prepared[i].artifact_count;
         dependency_count += prepared[i].spec->dependency_count;
     }
     lock->version = KPM_LOCK_VERSION;
@@ -492,17 +507,19 @@ static KpLock *build_lock(const KpWorkspace *workspace,
             kp_strvec_init(&locked->generator);
             kp_strvec_init(&locked->include);
             kp_strvec_init(&locked->build_cflags);
+            kp_strvec_init(&locked->build_sources);
             strvec_copy(&locked->generator, &spec->generator);
             locked->generator_version = kp_strdup(spec->generator_version);
             strvec_copy(&locked->include, &spec->include);
             strvec_copy(&locked->build_cflags, &spec->build_cflags);
+            strvec_copy(&locked->build_sources, &spec->build_sources);
             locked->manifest_hash = kp_strdup(spec->manifest_hash);
             for (size_t j = 0U; j < prepared[i].artifact_count; j++) {
                 KpLockArtifact *artifact =
                     &lock->artifacts[artifact_index++];
 
                 artifact->package = kp_strdup(spec->name);
-                artifact->path = kp_strdup(prepared[i].artifacts[j].path);
+                artifact->path = kp_strdup(prepared[i].artifacts[j].to);
                 artifact->sha256 = kp_strdup(prepared[i].artifacts[j].sha256);
                 artifact->size = prepared[i].artifacts[j].size;
             }
@@ -537,11 +554,11 @@ static void copy_artifact_to_stage(const char *stage, const KpPreparedPackage *p
                                    size_t artifact_index)
 {
     const KpPackageSpec *spec = pkg->spec;
+    const KpComputedArtifact *artifact = &pkg->artifacts[artifact_index];
     char *package_dir = kp_path_join(stage, spec->name);
-    char *destination = kp_path_join(package_dir, spec->artifacts[artifact_index].to);
+    char *destination = kp_path_join(package_dir, artifact->to);
     char *parent = kp_dirname_owned(destination);
-    char *source_path =
-        kp_path_join(pkg->source.path, spec->artifacts[artifact_index].from);
+    char *source_path = kp_path_join(pkg->source.path, artifact->from);
     char digest[65];
 
     ensure_directory(package_dir);
@@ -550,7 +567,7 @@ static void copy_artifact_to_stage(const char *stage, const KpPreparedPackage *p
         kp_die("cannot copy %s to %s: %s", source_path, destination,
                strerror(errno));
     if (kp_sha256_file(destination, digest) != 0 ||
-        strcmp(digest, pkg->artifacts[artifact_index].sha256) != 0)
+        strcmp(digest, artifact->sha256) != 0)
         kp_die("staged artifact %s does not match its source", destination);
     free(package_dir);
     free(destination);

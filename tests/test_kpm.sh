@@ -698,7 +698,8 @@ test -f "$TMP/init-ws/targets/x86_64-qemu-q35-multiboot1.toml" || \
     fail "init did not create the default target"
 test -f "$TMP/init-ws/.gitignore" || fail "init did not create .gitignore"
 test -f "$TMP/init-ws/src/main.c" || fail "init did not create src/main.c"
-test -f "$TMP/init-ws/src/kb_impl.c" || fail "init did not create src/kb_impl.c"
+test ! -e "$TMP/init-ws/src/kb_impl.c" || \
+    fail "init unexpectedly created a package implementation wrapper"
 test -f "$TMP/init-ws/linker/x86_64-qemu-q35-multiboot1.ld" || \
     fail "init did not create a linker script under linker/"
 test ! -e "$TMP/init-ws/Makefile" || fail "init unexpectedly created Makefile"
@@ -1283,6 +1284,123 @@ grep -q 'artifact(s) removed' "$TMP/exec-clean.out" || fail "clean summary missi
 (cd "$TMP/exec-ws" && "$KPM" clean) > "$TMP/exec-clean2.out"
 grep -q 'clean: 0 artifact(s) removed' "$TMP/exec-clean2.out" || \
     fail "clean was not idempotent"
+
+say "package-owned compile sources are staged and compiled automatically"
+rm -rf "$TMP/pkgs/pkgimpl" "$TMP/pkgimpl-ws"
+make_repo "$TMP/pkgs/pkgimpl"
+mkdir -p "$TMP/pkgs/pkgimpl/include" "$TMP/pkgs/pkgimpl/kpm"
+cat > "$TMP/pkgs/pkgimpl/include/pkgimpl.h" <<'EOF'
+#ifndef PKGIMPL_H
+#define PKGIMPL_H
+int pkgimpl_value(void);
+#endif
+EOF
+cat > "$TMP/pkgs/pkgimpl/kpm/pkgimpl_impl.c" <<'EOF'
+#include "project_config.h"
+#define PKGIMPL_IMPLEMENTATION
+#include "pkgimpl.h"
+
+int pkgimpl_value(void)
+{
+#if !defined(PKGIMPL_EXTRA) || !defined(GROUP_FLAG) || PROJECT_PARAM != 5
+#error "package source did not receive project build settings"
+#endif
+    return PKGIMPL_EXTRA + GROUP_FLAG + PROJECT_PARAM;
+}
+EOF
+cat > "$TMP/pkgs/pkgimpl/kpackage.toml" <<'EOF'
+[package]
+name = "pkgimpl"
+version = "0.1.0"
+license = "MIT"
+contract = "pkgimpl-1"
+repository = "https://example.invalid/pkgimpl"
+include = ["include"]
+
+[build]
+cflags = ["-DPKGIMPL_EXTRA=7"]
+sources = ["kpm/pkgimpl_impl.c"]
+
+[support]
+arch = ["any"]
+platform = ["any"]
+
+[[artifact]]
+from = "include/pkgimpl.h"
+to = "include/pkgimpl.h"
+EOF
+git_commit "$TMP/pkgs/pkgimpl"
+mkdir -p "$TMP/pkgimpl-ws/src" "$TMP/pkgimpl-ws/targets"
+cat > "$TMP/pkgimpl-ws/src/project_config.h" <<'EOF'
+#define PROJECT_PARAM 5
+EOF
+cat > "$TMP/pkgimpl-ws/src/main.c" <<'EOF'
+#include "pkgimpl.h"
+
+int main(void)
+{
+    return pkgimpl_value() == 13 ? 0 : 1;
+}
+EOF
+cat > "$TMP/pkgimpl-ws/kpm.toml" <<'EOF'
+[workspace]
+name = "pkgimplws"
+default_target = "native"
+targets = ["targets/native.toml"]
+
+[[package]]
+name = "pkgimpl"
+source = "path:../pkgs/pkgimpl"
+EOF
+cat > "$TMP/pkgimpl-ws/targets/native.toml" <<'EOF'
+[target]
+name = "native"
+arch = "x86_64"
+platform = "test"
+boot = "none"
+
+[toolchain]
+cc = "cc"
+ar = "ar"
+objcopy = "objcopy"
+
+[[compile_group]]
+name = "main"
+sources = ["src/main.c"]
+deps = ["pkgimpl"]
+cflags = ["-DGROUP_FLAG=1"]
+include = ["src"]
+
+[[link_target]]
+name = "app"
+inputs = ["main"]
+output = "build/app"
+format = "elf"
+EOF
+(cd "$TMP/pkgimpl-ws" && "$KPM" sync) >/dev/null
+test -f "$TMP/pkgimpl-ws/.kpm/vendor/pkgimpl/kpm/pkgimpl_impl.c" || \
+    fail "package build source was not staged"
+(cd "$TMP/pkgimpl-ws" && "$KPM" plan) > "$TMP/pkgimpl-plan.out"
+grep -Fq -- '-c .kpm/vendor/pkgimpl/kpm/pkgimpl_impl.c' "$TMP/pkgimpl-plan.out" || \
+    fail "package build source is missing from the plan"
+printf '%s\n' "$(grep -F -- '-c .kpm/vendor/pkgimpl/kpm/pkgimpl_impl.c' "$TMP/pkgimpl-plan.out")" | \
+    grep -Fq -- '-DPKGIMPL_EXTRA=7' || \
+    fail "package build source misses package cflags"
+printf '%s\n' "$(grep -F -- '-c .kpm/vendor/pkgimpl/kpm/pkgimpl_impl.c' "$TMP/pkgimpl-plan.out")" | \
+    grep -Fq -- '-DGROUP_FLAG=1' || \
+    fail "package build source misses compile group cflags"
+printf '%s\n' "$(grep -F -- '-c .kpm/vendor/pkgimpl/kpm/pkgimpl_impl.c' "$TMP/pkgimpl-plan.out")" | \
+    grep -Fq -- '-Isrc' || \
+    fail "package build source misses compile group include"
+grep -q 'build_sources = \["kpm/pkgimpl_impl.c"\]' "$TMP/pkgimpl-ws/kpm.lock" || \
+    fail "lock misses package build sources"
+(cd "$TMP/pkgimpl-ws" && "$KPM" build) > "$TMP/pkgimpl-build.out"
+grep -q 'compile .kpm/vendor/pkgimpl/kpm/pkgimpl_impl.c' "$TMP/pkgimpl-build.out" || \
+    fail "build did not compile package source"
+"$TMP/pkgimpl-ws/build/app" || fail "package source test program failed"
+(cd "$TMP/pkgimpl-ws" && "$KPM" doctor) > "$TMP/pkgimpl-doctor.out"
+grep -Fq 'ok   artifact kpm/pkgimpl_impl.c' "$TMP/pkgimpl-doctor.out" || \
+    fail "doctor did not verify package build source"
 
 say "a package has exactly one build table"
 rm -rf "$TMP/pkgs/badbuild" "$TMP/badbuild-ws"

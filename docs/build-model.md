@@ -1,8 +1,8 @@
 # KPM build model (ADR)
 
-Status: The build graph, `kpm plan`, the native incremental executor, and the
-`kpm init` hello migration are implemented. The executor is sequential. package
-link requirements and package-owned compile sources remain future work.
+Status: The build graph, `kpm plan`, the native incremental executor, package-owned
+compile sources, and the `kpm init` hello migration are implemented. The executor
+is sequential. package link requirements remain future work.
 
 ## Context
 
@@ -37,9 +37,9 @@ removed target builder.
 - **link target**: one final link command with ordered link inputs, ldflags,
   optional linker script, output format and output path. A target can have
   multiple link targets.
-- **package build requirement**: data a package exposes to consumers. In phase 1
-  this is public cflags from one package `[build]` table. Package include dirs
-  remain the existing `include` list.
+- **package build requirement**: data a package exposes to consumers. This is
+  public cflags and build sources from one package `[build]` table. Package
+  include dirs remain the existing `include` list.
 
 ## Target schema
 
@@ -64,8 +64,8 @@ cflags = ["-mcmodel=small", "-DCPU=$(SMP)"]
 include = ["kernel/include"]
 
 [[compile_group]]
-name = "kb"
-sources = ["ports/kb/kb_impl.c"]
+name = "kernel"
+sources = ["kernel/main.c"]
 deps = ["kb"]
 profile = "kernel"
 
@@ -99,7 +99,9 @@ Rules:
   recursively for `.c`, `.S` and `.s`, atomically sorted. Absolute paths and
   `.`/`..` components are rejected.
 - `deps` is a list of workspace package names. Only the dependency closure of
-  these packages contributes package cflags and include dirs.
+  these packages contributes package cflags, include dirs and package-owned
+  compile sources. Package sources are appended to the group and compiled with
+  the group's profile, cflags and include roots.
 - `needs` is a list of link target names. It creates build ordering edges; it is
   used for embedded generated files such as `user_elf.S` needing the user ELF.
 - `[[archive]].inputs` are compile group names. The archive is built with
@@ -122,24 +124,33 @@ Rules:
 
 A package has at most one build method. `[build]` is a table, not an array of
 tables; `[[build]]`, build variants and per-target package build modes are
-rejected. In phase 1:
-
-```toml
+rejected. ```toml
 [build]
 cflags = ["-mno-red-zone", "-DKB_CONFIG_DEBUG=1"]
+sources = ["kpm/kb_impl.c"]
 ```
 
 `build.cflags` are public compile requirements. They are added to any compile
 group whose `deps` closure contains the package. Package includes come from the
 existing `include` list and also come only through the dependency closure.
 
-Package link requirements (linker fragments, link inputs, link order) are not
-implemented in phase 1. `kb`'s linker fragment is still made discoverable by the
-existing link prelude and the user linker script.
+`build.sources` are package-owned compile inputs. They are regular files in the
+package source tree, staged by `kpm sync` to
+`.kpm/vendor/<package>/<source-path>`, and locked by SHA-256. Any compile group
+whose `deps` closure contains the package appends those source paths to its own
+source list. They are compiled with that group's profile, cflags and include
+roots, plus the package's public cflags and includes. The workspace no longer
+writes a local `*_impl.c` wrapper for such a package.
 
-Later package-owned compilation must use this one `[build]` recipe. A package
-will not be allowed to select different modes per target; a different build
-method requires a different package or version.
+A package-owned source file belongs to the package build recipe and is the same
+for every target. A package cannot select different implementation source files
+per target; a different implementation requires a different package or version.
+If the same package is a dependency of more than one compile group inside one
+link target, its implementation source would be compiled in each such group.
+
+Package link requirements (linker fragments, link inputs, link order) are still
+not implemented. `kb`'s linker fragment is still made discoverable by the
+existing link prelude and the user linker script.
 
 ## Flags and variable expansion
 
@@ -174,8 +185,8 @@ literal `$`.
 
 `kpm.lock` records package resolution and package build requirements:
 
-- package `build_cflags` (in addition to existing package metadata, generator,
-  include list, artifacts, dependencies and manifest hash);
+- package `build_cflags` and `build_sources` (in addition to existing package
+  metadata, generator, include list, artifacts, dependencies and manifest hash);
 - the target build-graph hash: target identity, compile profiles, compile
   groups, archives and link targets, via the target config hash;
 - it does not record generated compile/link command lines.
@@ -183,9 +194,9 @@ literal `$`.
 `kpm plan` requires a synced lock and validates the target hash. The plan is a
 deterministic function of target files plus the locked package set and package
 build requirements. Changing a compile profile, group, archive or link target
-requires `kpm sync --update`; changing package `[build].cflags` also requires
-`kpm sync --update`. Toolchain executable paths are environment configuration
-and are not part of the lock.
+requires `kpm sync --update`; changing package `[build].cflags` or
+`[build].sources` also requires `kpm sync --update`. Toolchain executable paths
+are environment configuration and are not part of the lock.
 
 ## Plan implementation
 
@@ -198,8 +209,7 @@ and are not part of the lock.
 - It does not create build outputs or run a compiler, linker or archive tool.
 - It writes only `.kpm/kpm-link-prelude.ld`, which is build infrastructure rather
   than an executed build.
-- There is no per-file flag override, no package link requirement, and no
-  package-owned compile source yet.
+- There is no per-file flag override and no package link requirement.
 
 ## kt-demo migration
 

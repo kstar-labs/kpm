@@ -248,7 +248,7 @@ static void plan_push_include(const KpTarget *target, KpStrVec *args,
 static void plan_add_package(const KpWorkspace *workspace, const KpLock *lock,
                              const KpTarget *target, const char *name,
                              bool *visited, KpStrVec *cflags,
-                             KpStrVec *includes)
+                             KpStrVec *includes, KpStrVec *sources)
 {
     int index = plan_find_package(lock, name);
     const KpLockPackage *package;
@@ -270,11 +270,22 @@ static void plan_add_package(const KpWorkspace *workspace, const KpLock *lock,
         free(package_dir);
         free(path);
     }
+    for (size_t i = 0U; i < package->build_sources.len; i++) {
+        KpStr source;
+
+        kp_str_init(&source);
+        kp_str_puts(&source, workspace->vendor_rel);
+        kp_str_putc(&source, '/');
+        kp_str_puts(&source, package->name);
+        kp_str_putc(&source, '/');
+        kp_str_puts(&source, package->build_sources.items[i]);
+        kp_strvec_push_owned(sources, kp_str_take(&source));
+    }
     for (size_t i = 0U; i < lock->dependency_count; i++) {
         if (strcmp(lock->dependencies[i].package, name) == 0)
             plan_add_package(workspace, lock, target,
                              lock->dependencies[i].name, visited, cflags,
-                             includes);
+                             includes, sources);
     }
 }
 
@@ -632,17 +643,43 @@ static int plan_emit_action(PlanRun *run, PlanAction *action)
     return plan_run_action(run, action);
 }
 
-static void plan_add_group_objects(const KpWorkspace *workspace,
-                                   const KpTarget *target,
+static void plan_add_group_package_sources(PlanRun *run,
+                                           const KpCompileGroup *group,
+                                           KpStrVec *sources)
+{
+    bool *visited = kp_calloc(run->lock->package_count, sizeof(*visited));
+    KpStrVec cflags;
+    KpStrVec includes;
+
+    kp_strvec_init(&cflags);
+    kp_strvec_init(&includes);
+    for (size_t i = 0U; i < group->deps.len; i++)
+        plan_add_package(run->workspace, run->lock, run->target,
+                         group->deps.items[i], visited, &cflags, &includes,
+                         sources);
+    kp_strvec_free(&cflags);
+    kp_strvec_free(&includes);
+    free(visited);
+}
+
+static void plan_collect_group_sources(PlanRun *run,
+                                       const KpCompileGroup *group,
+                                       KpStrVec *sources)
+{
+    plan_group_sources(run->workspace, group, sources);
+    plan_add_group_package_sources(run, group, sources);
+}
+
+static void plan_add_group_objects(PlanRun *run,
                                    const KpCompileGroup *group,
                                    PlanAction *action, bool as_inputs)
 {
     KpStrVec sources;
 
     kp_strvec_init(&sources);
-    plan_group_sources(workspace, group, &sources);
+    plan_collect_group_sources(run, group, &sources);
     for (size_t i = 0U; i < sources.len; i++) {
-        char *object = plan_object_path(target->name, group->name,
+        char *object = plan_object_path(run->target->name, group->name,
                                         sources.items[i]);
 
         kp_strvec_push_owned(&action->args, object);
@@ -657,6 +694,7 @@ static int plan_emit_compile_group(PlanRun *run, const KpCompileGroup *group)
     const KpCompileProfile *profile = NULL;
     bool *visited = kp_calloc(run->lock->package_count, sizeof(*visited));
     KpStrVec sources;
+    KpStrVec package_sources;
     KpStrVec cflags;
     KpStrVec includes;
     int rc = 0;
@@ -667,12 +705,16 @@ static int plan_emit_compile_group(PlanRun *run, const KpCompileGroup *group)
         kp_die("compile group '%s' references unknown profile '%s'",
                group->name, group->profile);
     kp_strvec_init(&sources);
+    kp_strvec_init(&package_sources);
     kp_strvec_init(&cflags);
     kp_strvec_init(&includes);
     plan_group_sources(run->workspace, group, &sources);
     for (size_t i = 0U; i < group->deps.len; i++)
         plan_add_package(run->workspace, run->lock, run->target,
-                         group->deps.items[i], visited, &cflags, &includes);
+                         group->deps.items[i], visited, &cflags, &includes,
+                         &package_sources);
+    for (size_t i = 0U; i < package_sources.len; i++)
+        kp_strvec_push(&sources, package_sources.items[i]);
     if (!run->execute)
         printf("# kpm plan: compile group %s\n", group->name);
     for (size_t i = 0U; i < sources.len; i++) {
@@ -753,8 +795,7 @@ static int plan_emit_archive(PlanRun *run, const KpArchive *archive)
         if (group == NULL)
             kp_die("archive '%s' references unknown compile group '%s'",
                    archive->name, archive->inputs.items[i]);
-        plan_add_group_objects(run->workspace, run->target, group, &action,
-                               true);
+        plan_add_group_objects(run, group, &action, true);
     }
     action.output = kp_strdup(archive->output);
     kp_str_init(&label);
@@ -846,8 +887,7 @@ static int plan_emit_link_target(PlanRun *run, const KpLinkTarget *link)
         }
         group = plan_find_group(run->target, input);
         if (group != NULL) {
-            plan_add_group_objects(run->workspace, run->target, group,
-                                   &action, true);
+            plan_add_group_objects(run, group, &action, true);
             continue;
         }
         archive = plan_find_archive(run->target, input);

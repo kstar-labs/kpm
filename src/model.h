@@ -30,6 +30,7 @@ typedef struct {
     char *repository;
     KpStrVec include;
     KpStrVec build_cflags;
+    KpStrVec build_sources;
     KpStrVec generator;
     char *generator_version;
     KpArtifactSpec *artifacts;
@@ -138,6 +139,7 @@ typedef struct {
     char *generator_version;
     KpStrVec include;
     KpStrVec build_cflags;
+    KpStrVec build_sources;
     char *manifest_hash;
 } KpLockPackage;
 

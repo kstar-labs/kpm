@@ -195,7 +195,7 @@ static const char *const link_target_keys[] = {
     "name", "inputs", "ldflags", "linker_script", "output", "format", NULL
 };
 static const char *const package_build_keys[] = {
-    "cflags", NULL
+    "cflags", "sources", NULL
 };
 static const char *const command_keys[] = {
     "run", NULL
@@ -967,6 +967,7 @@ void kp_package_free(KpPackageSpec *package)
     free(package->manifest_hash);
     kp_strvec_free(&package->include);
     kp_strvec_free(&package->build_cflags);
+    kp_strvec_free(&package->build_sources);
     kp_strvec_free(&package->generator);
     kp_strvec_free(&package->support_arch);
     kp_strvec_free(&package->support_platform);
@@ -999,6 +1000,7 @@ KpPackageSpec *kp_package_load(const char *dir)
 
     kp_strvec_init(&package->include);
     kp_strvec_init(&package->build_cflags);
+    kp_strvec_init(&package->build_sources);
     kp_strvec_init(&package->generator);
     kp_strvec_init(&package->support_arch);
     kp_strvec_init(&package->support_platform);
@@ -1031,9 +1033,12 @@ KpPackageSpec *kp_package_load(const char *dir)
             die_at(path, "include path '%s' is unsafe",
                    package->include.items[i]);
     }
-    if (toml_section_exists(&doc, "build"))
-        read_string_array(&doc, path, "build", -1, "cflags", true, false,
+    if (toml_section_exists(&doc, "build")) {
+        read_string_array(&doc, path, "build", -1, "cflags", false, true,
                           &package->build_cflags);
+        read_string_array(&doc, path, "build", -1, "sources", false, false,
+                          &package->build_sources);
+    }
     if (toml_section_exists(&doc, "generate")) {
         read_string_array(&doc, path, "generate", -1, "argv", true, false,
                           &package->generator);
@@ -1069,6 +1074,24 @@ KpPackageSpec *kp_package_load(const char *dir)
         }
         package->artifacts[i].from = kp_strdup(from);
         package->artifacts[i].to = kp_strdup(to);
+    }
+    for (size_t i = 0U; i < package->build_sources.len; i++) {
+        const char *source = package->build_sources.items[i];
+
+        if (!kp_is_safe_relpath(source))
+            die_at(path, "build source '%s' is not a safe relative path",
+                   source);
+        for (size_t previous = 0U; previous < i; previous++) {
+            if (strcmp(package->build_sources.items[previous], source) == 0)
+                die_at(path, "duplicate build source '%s'", source);
+        }
+        for (size_t artifact = 0U; artifact < package->artifact_count;
+             artifact++) {
+            if (strcmp(package->artifacts[artifact].to, source) == 0)
+                die_at(path,
+                       "build source '%s' collides with artifact target",
+                       source);
+        }
     }
 
     if (toml_section_exists(&doc, "dependency")) {
@@ -1346,6 +1369,7 @@ static void lock_package_free(KpLockPackage *package)
     kp_strvec_free(&package->generator);
     kp_strvec_free(&package->include);
     kp_strvec_free(&package->build_cflags);
+    kp_strvec_free(&package->build_sources);
     memset(package, 0, sizeof(*package));
 }
 
@@ -1396,6 +1420,7 @@ static void lock_load_package(TomlDoc *doc, const char *file, size_t index,
     kp_strvec_init(&package->generator);
     kp_strvec_init(&package->include);
     kp_strvec_init(&package->build_cflags);
+    kp_strvec_init(&package->build_sources);
     package->name = kp_strdup(want_string(doc, file, "package", idx, "name"));
     package->version = kp_strdup(want_string(doc, file, "package", idx, "version"));
     package->license = kp_strdup(want_string(doc, file, "package", idx, "license"));
@@ -1415,6 +1440,21 @@ static void lock_load_package(TomlDoc *doc, const char *file, size_t index,
     if (optional_entry(doc, "package", idx, "build_cflags") != NULL)
         read_string_array(doc, file, "package", idx, "build_cflags", true,
                           true, &package->build_cflags);
+    if (optional_entry(doc, "package", idx, "build_sources") != NULL)
+        read_string_array(doc, file, "package", idx, "build_sources", true,
+                          true, &package->build_sources);
+    for (size_t i = 0U; i < package->build_sources.len; i++) {
+        const char *source = package->build_sources.items[i];
+
+        if (!kp_is_safe_relpath(source))
+            die_at(file, "invalid build source path in package '%s'",
+                   package->name);
+        for (size_t previous = 0U; previous < i; previous++) {
+            if (strcmp(package->build_sources.items[previous], source) == 0)
+                die_at(file, "duplicate build source in package '%s'",
+                       package->name);
+        }
+    }
     if (!kp_valid_name(package->name) || !kp_valid_semver(package->version))
         die_at(file, "invalid package entry '%s'", package->name);
     if (!is_sha256_hex(package->manifest_hash))
@@ -1629,6 +1669,7 @@ void kp_lock_write(const KpWorkspace *workspace, const KpLock *lock)
         write_string_field(&out, "generator_version", package->generator_version);
         write_string_array_field(&out, "include", &package->include);
         write_string_array_field(&out, "build_cflags", &package->build_cflags);
+        write_string_array_field(&out, "build_sources", &package->build_sources);
         write_string_field(&out, "manifest_hash", package->manifest_hash);
     }
     for (size_t i = 0U; i < lock->artifact_count; i++) {

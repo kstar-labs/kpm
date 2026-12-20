@@ -35,10 +35,6 @@ static const char *const init_main_source =
     "    kb_system_poweroff();\n"
     "}\n";
 
-static const char *const init_kb_impl_source =
-    "#define KB_IMPLEMENTATION\n"
-    "#include \"kb.h\"\n";
-
 static const char *const init_linker_script =
     "ENTRY(_start)\n"
     "SECTIONS\n"
@@ -66,7 +62,6 @@ int kp_cmd_init(const char *destination)
     char *target_path;
     char *src_dir;
     char *main_path;
-    char *kb_impl_path;
     char *linker_dir;
     char *linker_path;
     char *gitignore_path;
@@ -108,7 +103,6 @@ int kp_cmd_init(const char *destination)
     target_path = kp_path_join(targets_dir, INIT_TARGET_FILE);
     src_dir = kp_path_join(root, "src");
     main_path = kp_path_join(root, "src/main.c");
-    kb_impl_path = kp_path_join(root, "src/kb_impl.c");
     linker_dir = kp_path_join(root, "linker");
     linker_path = kp_path_join(root, INIT_LINKER);
     gitignore_path = kp_path_join(root, ".gitignore");
@@ -118,8 +112,6 @@ int kp_cmd_init(const char *destination)
         kp_die("'%s' already exists", target_path);
     if (kp_path_exists(main_path))
         kp_die("'%s' already exists", main_path);
-    if (kp_path_exists(kb_impl_path))
-        kp_die("'%s' already exists", kb_impl_path);
     if (kp_path_exists(linker_path))
         kp_die("'%s' already exists", linker_path);
 
@@ -196,8 +188,6 @@ int kp_cmd_init(const char *destination)
     if (kp_write_file_atomic(target_path, target.data, target.len) != 0 ||
         kp_write_file_atomic(main_path, init_main_source,
                              strlen(init_main_source)) != 0 ||
-        kp_write_file_atomic(kb_impl_path, init_kb_impl_source,
-                             strlen(init_kb_impl_source)) != 0 ||
         kp_write_file_atomic(linker_path, init_linker_script,
                              strlen(init_linker_script)) != 0)
         kp_die("cannot write project files: %s", strerror(errno));
@@ -211,7 +201,6 @@ int kp_cmd_init(const char *destination)
     printf("kpm: created %s\n", manifest_path);
     printf("kpm: created %s\n", target_path);
     printf("kpm: created %s\n", main_path);
-    printf("kpm: created %s\n", kb_impl_path);
     printf("kpm: created %s\n", linker_path);
     printf("kpm: kb hello template; next:\n");
     printf("kpm:   kpm add kb\n");
@@ -226,7 +215,6 @@ int kp_cmd_init(const char *destination)
     free(target_path);
     free(src_dir);
     free(main_path);
-    free(kb_impl_path);
     free(linker_dir);
     free(linker_path);
     free(gitignore_path);

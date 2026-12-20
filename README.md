@@ -79,7 +79,7 @@ kpm sync
 
 - `kpm.toml`（默认 target 和 registry）
 - `targets/x86_64-qemu-q35-multiboot1.toml`（包含 `[toolchain]`、compile profile/group、link target 和直接 QEMU run argv）
-- `src/main.c`、`src/kb_impl.c`
+- `src/main.c`
 - `linker/x86_64-qemu-q35-multiboot1.ld`（最小身份映射 linker script）
 - `.gitignore`
 
@@ -286,7 +286,17 @@ to = "include/ks.h"
 
 - 一个包最多只能有一个 `[build]` 表；`[[build]]`、build variants 和按 target 选择包编译方式都会被拒绝；
 - `cflags`：包的公开编译要求；只对依赖闭包包含该包的 compile group 生效；
-- 当前不包含 package link requirements 和 package-owned compile source；这些字段后续仍只能挂在同一个 `[build]` 描述下。
+- `sources`：package-owned compile source，路径相对包源码根目录，例如
+  `["kpm/kb_impl.c"]`。`kpm sync` 会把这些文件 stage 到
+  `.kpm/vendor/<package>/<path>`，并在 lock 中记录它们；
+- 依赖闭包包含该包的 compile group 会自动追加这些源文件，并使用该 group 的
+  profile、cflags 和 include 编译。用户不需要在 workspace 中再写
+  `*_impl.c`；如果手写同名实现文件，会出现重复定义；
+- package-owned source 是包的构建行为，不按 target 选择不同源文件；不同实现方式需要
+  不同 package 或版本；
+- 如果同一个 link target 内有多个 compile group 都依赖同一 package，该 package 的实现
+  源文件会在这些 group 中分别编译；同一 link target 只需要一个包含该实现的 group；
+- 当前仍不包含 package link requirements。
 
 `[generate]`（可选）
 
@@ -418,8 +428,8 @@ cflags = ["-mcmodel=small", "-DCPU=$(SMP)"]
 include = ["kernel/include"]
 
 [[compile_group]]
-name = "kb"
-sources = ["ports/kb/kb_impl.c"]
+name = "kernel"
+sources = ["kernel/main.c"]
 deps = ["kb"]
 profile = "kernel"
 
@@ -448,13 +458,13 @@ format = "binary"
 - `[[compile_profile]]` 是可复用的 cflags/include 集合，不包含 package 依赖。
 - `[[compile_group]]` 是编译单元：`sources` 支持文件和目录（递归扫描 `.c`/`.S`/`.s`）；`deps` 是 package 依赖；`profile` 可选；`needs` 是对 link target 的依赖；`cflags`、`include` 是该组额外设置。
 - `[[archive]]` 用 `ar rcs` 把若干 compile group 合成静态库；`[[link_target]]` 的 `inputs` 是**有序链接项**，普通名字可以引用 compile group 或 archive，以 `-` 开头的项原样作为 linker 参数，因此可写 `-Wl,--whole-archive`。
-- compile profile/group 的 package 依赖闭包决定它拿到的 package include 和 package `build.cflags`；不会拿到无关 package 的 flags。
+- compile profile/group 的 package 依赖闭包决定它拿到的 package include、package `build.cflags` 和 package-owned compile source；不会拿到无关 package 的 flags 或源文件。package source 会和项目源文件一起编译到该 group 中。
 - 编译参数顺序：profile cflags → package build cflags（依赖闭包）→ group cflags → group include → profile include → package include。链接参数顺序：link prelude → link target ldflags → linker script → 输出和有序 link items。
 - flags 中可以用 `$(NAME)` 或 `${NAME}` 引用 target `[config]` 的值；`kpm plan` 在生成计划时展开，不经过 shell。
 - 目标文件路径按 target 隔离：`build/obj/<target>/<group>/<source>.o`。
 - `kpm plan` 按依赖排序输出：compile group 的 `needs`、archive 输入和 link target 输入都会形成先后关系。
 - target 配置哈希包含 compile profiles、compile groups、archives 和 link targets；修改 task graph 后需要 `kpm sync --update`。
-- 新 build graph 支持 `kpm plan` 和串行增量执行器；package link requirements 和 package-owned compile source 尚未实现。
+- 新 build graph 支持 `kpm plan` 和串行增量执行器；package-owned compile source 已实现，package link requirements 尚未实现。
 
 ### 运行命令
 
@@ -522,6 +532,7 @@ generator = ["make", "single-header"]
 generator_version = "0.1.0"
 include = ["include"]
 build_cflags = ["-mno-red-zone"]
+build_sources = ["kpm/kt_impl.c"]
 manifest_hash = "…64 hex…"
 
 [[artifact]]
@@ -543,8 +554,8 @@ resolved = "0.1.0"
 - workspace source 与 `source_commit`（本地路径记录当前 Git HEAD，Git source 记录检出的 commit）；
 - `source_dirty`（是否允许了脏源码锁定）；
 - 生成器 argv 和 `generator_version`；
-- include 目录和 package build cflags；
-- 每个 artifact 的 SHA-256 和大小；
+- include 目录、package build cflags 和 package build sources；
+- 每个 artifact（包括 package build source）的 SHA-256 和大小；
 - 每个 target 的配置哈希（包含 compile profiles、groups、archives、link targets）；
 - 依赖约束和解析到的版本。
 
@@ -580,12 +591,13 @@ lock package 集合和 lock package build requirements 的确定性函数。工�
 - `kpm.toml`，其中包含默认 target 和 registry；
 - `targets/x86_64-qemu-q35-multiboot1.toml`，使用新的
   `[[compile_profile]]` / `[[compile_group]]` / `[[link_target]]` graph 和直接 QEMU `run` argv；
-- `src/main.c`、`src/kb_impl.c`；
+- `src/main.c`
 - `linker/x86_64-qemu-q35-multiboot1.ld`，最小身份映射 linker script；
 - 如果不存在 `.gitignore`，写入 `/.kpm/`、`/build/`。
 
 初始化后 package 列表为空，hello 源码需要 `kb`：执行 `kpm add kb`，然后
-`kpm sync --update`、`kpm build`、`kpm run`。`init` 不会覆盖已有的
+`kpm sync --update`、`kpm build`、`kpm run`。`kb` 的 package-owned 实现源由 `kpm sync`
+自动 stage 并编译，因此模板不再生成 `src/kb_impl.c`。`init` 不会覆盖已有的
 `kpm.toml`、生成源码或 linker script。
 
 ### `kpm add NAME[@VERSION] [--version CONSTRAINT] [--source SPEC] [--no-deps]`
@@ -772,7 +784,7 @@ workspace kt-demo
 9. `doctor` 不重跑生成器，不 fetch Git source，也不校验最终内核镜像。
 10. registry 支持只读静态多版本 index 和服务端 Git 镜像；没有发布/认证、完整依赖求解、直接安装预生成产物和本地 registry 缓存。
 11. 新 build graph 执行器是串行的，尚未并行化；也没有类似 Ninja 的高级调度能力。
-12. 新 build graph 尚无 package link requirements 或 package-owned compile source。
+12. 新 build graph 尚无 package link requirements；package-owned compile source 已通过 `[build].sources` 实现。
 13. 新 build graph 没有 per-file 覆盖；不同 flags 的源文件需要拆成不同 compile group。
 14. 当前选择 KPM 原生增量执行器，不引入外部 `ninja`；Ninja 源码 vendoring 保留为后续可选后端，工具链路径不进入 lock。
 15. `kpm setup` 的 QEMU 安装当前只支持 `apt-get`（Debian/Ubuntu），不支持独立 QEMU 二进制下载；musl 工具链下载需要 `curl`，cache 当前用于 tarball 和工具链，不改变 workspace-local 的 `.kpm/vendor` / `.kpm/sources`。
